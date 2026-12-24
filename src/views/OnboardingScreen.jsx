@@ -184,6 +184,9 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
   const [pendingWorkout, setPendingWorkout] = useState(saved?.pendingWorkout || null);
   const [pausedExercises, setPausedExercises] = useState(saved?.pausedExercises || []);
 
+  const [swapModalExercise, setSwapModalExercise] = useState(null);
+  const [swapSearch, setSwapSearch] = useState('');
+
   const [heightInput, setHeightInput] = useState(String(profile.heightCm || 175));
   const [weightInput, setWeightInput] = useState(String(profile.currentWeight || 65));
   const [targetInput, setTargetInput] = useState(String(profile.targetWeight || 80));
@@ -225,6 +228,7 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
     setStep('goal');
     setSavedWorkouts([]);
     setPendingWorkout(null);
+    setSwapModalExercise(null);
     setMessages([
       {
         role: 'model',
@@ -313,6 +317,75 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
 
     await askAiForWorkout(step, profile, nextMsgs, nextPaused);
   };
+
+  const handleManualSwapSelect = (newEx) => {
+    if (!swapModalExercise || !pendingWorkout) return;
+
+    const oldId = String(swapModalExercise.catalogId || swapModalExercise.id);
+    const nextPaused = pausedExercises.some((p) => String(p.id) === oldId)
+      ? pausedExercises
+      : [...pausedExercises, { id: oldId, name: swapModalExercise.name }];
+    setPausedExercises(nextPaused);
+
+    const replacement = {
+      id: `${newEx.id}-${Date.now()}`,
+      catalogId: newEx.id,
+      name: newEx.name,
+      target: newEx.target,
+      equipmentLabel: newEx.equipmentLabel,
+      gifUrl: newEx.gifUrl,
+      images: newEx.images,
+      plannedSets: swapModalExercise.plannedSets || 4,
+      historicalRecord: Number(swapModalExercise.currentWeight) || 20,
+      currentWeight: String(swapModalExercise.currentWeight || '20'),
+      currentReps: String(swapModalExercise.currentReps || '10')
+    };
+
+    const updatedWorkout = {
+      ...pendingWorkout,
+      exercises: pendingWorkout.exercises.map((item) =>
+        item.id === swapModalExercise.id ? replacement : item
+      )
+    };
+    setPendingWorkout(updatedWorkout);
+
+    setMessages((prev) => {
+      const copy = [...prev];
+      for (let i = copy.length - 1; i >= 0; i--) {
+        if (copy[i].workoutPreview) {
+          copy[i] = { ...copy[i], workoutPreview: updatedWorkout };
+          break;
+        }
+      }
+      return copy;
+    });
+
+    setSwapModalExercise(null);
+  };
+
+  const swapCandidates = swapModalExercise
+    ? catalog
+        .filter((ex) => {
+          const alreadyInWorkout = pendingWorkout?.exercises?.some(
+            (w) => String(w.catalogId || w.id) === String(ex.id)
+          );
+          if (alreadyInWorkout) return false;
+
+          const sameTarget =
+            (ex.target || '').toLowerCase() === (swapModalExercise.target || '').toLowerCase();
+          const matchesSearch =
+            !swapSearch.trim() ||
+            ex.name.toLowerCase().includes(swapSearch.toLowerCase());
+
+          return sameTarget && matchesSearch;
+        })
+        .sort((a, b) => {
+          if (profile.equipmentPref === 'misto') return 0;
+          const aMatch = a.equipmentType === profile.equipmentPref ? 0 : 1;
+          const bMatch = b.equipmentType === profile.equipmentPref ? 0 : 1;
+          return aMatch - bMatch;
+        })
+    : [];
 
   const handleSelectGoal = (goalId, label) => {
     setProfile((p) => ({ ...p, goal: goalId }));
@@ -543,7 +616,10 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
                           <button
                             type="button"
                             disabled={loading}
-                            onClick={() => handleSwapExercise(ex)}
+                            onClick={() => {
+                              setSwapSearch('');
+                              setSwapModalExercise(ex);
+                            }}
                             title="Trocar este exercício"
                             style={{
                               backgroundColor: '#0b1118',
@@ -697,6 +773,127 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
               <Send style={{ width: '16px', height: '16px' }} />
             </button>
           </form>
+        )}
+
+        {/* Modal de troca manual / pedir para a IA */}
+        {swapModalExercise && (
+          <div
+            style={{
+              position: 'fixed',
+              inset: 0,
+              backgroundColor: 'rgba(0,0,0,0.8)',
+              display: 'flex',
+              justifyContent: 'center',
+              alignItems: 'flex-end',
+              zIndex: 50
+            }}
+          >
+            <div
+              style={{
+                width: '100%',
+                maxWidth: '420px',
+                maxHeight: '82vh',
+                backgroundColor: '#0f1721',
+                borderTop: '1px solid #222f3e',
+                borderRadius: '18px 18px 0 0',
+                padding: '14px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '10px'
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <div>
+                  <div style={{ fontSize: '14px', fontWeight: '900', color: '#fff' }}>
+                    Trocar {swapModalExercise.name}
+                  </div>
+                  <div style={{ fontSize: '11px', color: '#9ca3af' }}>
+                    Grupo: {swapModalExercise.target}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSwapModalExercise(null)}
+                  style={{ background: '#141d26', border: '1px solid #222f3e', color: '#fff', borderRadius: '8px', padding: '5px 10px', fontSize: '11px', cursor: 'pointer' }}
+                >
+                  Fechar
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const target = swapModalExercise;
+                  setSwapModalExercise(null);
+                  handleSwapExercise(target);
+                }}
+                style={{
+                  backgroundColor: 'rgba(34,197,94,0.12)',
+                  border: '1px solid #22c55e',
+                  color: '#22c55e',
+                  fontWeight: '800',
+                  fontSize: '12px',
+                  padding: '10px',
+                  borderRadius: '10px',
+                  cursor: 'pointer'
+                }}
+              >
+                Pedir para a IA escolher outro automaticamente
+              </button>
+
+              <input
+                type="text"
+                value={swapSearch}
+                onChange={(e) => setSwapSearch(e.target.value)}
+                placeholder="Buscar aparelho..."
+                style={{
+                  backgroundColor: '#141d26',
+                  border: '1px solid #222f3e',
+                  borderRadius: '10px',
+                  padding: '8px 10px',
+                  color: '#fff',
+                  fontSize: '12px',
+                  outline: 'none'
+                }}
+              />
+
+              <div style={{ overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                {swapCandidates.map((ex) => (
+                  <button
+                    key={ex.id}
+                    type="button"
+                    onClick={() => handleManualSwapSelect(ex)}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '10px',
+                      backgroundColor: '#141d26',
+                      border: '1px solid #222f3e',
+                      borderRadius: '10px',
+                      padding: '8px',
+                      textAlign: 'left',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    <img
+                      src={ex.gifUrl}
+                      alt={ex.name}
+                      style={{ width: '50px', height: '50px', borderRadius: '8px', objectFit: 'cover', backgroundColor: '#fff', flexShrink: 0 }}
+                    />
+                    <div>
+                      <div style={{ fontSize: '12px', fontWeight: '800', color: '#fff' }}>{ex.name}</div>
+                      <div style={{ fontSize: '10px', color: '#9ca3af' }}>{ex.equipmentLabel}</div>
+                    </div>
+                  </button>
+                ))}
+                {swapCandidates.length === 0 && (
+                  <div style={{ fontSize: '12px', color: '#9ca3af', textAlign: 'center', padding: '12px' }}>
+                    Nenhum outro aparelho encontrado com esse filtro.
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
         )}
       </div>
     </div>
