@@ -5,6 +5,20 @@ import { saveInitialPlan } from '../services/workoutService';
 
 const DRAFT_KEY = 'fitflow_onboarding_draft_v2';
 
+const TARGETS_BY_STEP = {
+  workout_A: ['Peitoral', 'Deltoides (Ombros)', 'Tríceps'],
+  workout_B: ['Dorsais', 'Costas Superior', 'Lombar', 'Trapézio', 'Bíceps', 'Antebraço'],
+  workout_C: [
+    'Quadríceps',
+    'Posterior de Coxa',
+    'Glúteos',
+    'Panturrilhas',
+    'Adutores (Parte Interna)',
+    'Abdutores (Glúteo Médio)',
+    'Abdômen'
+  ]
+};
+
 function extractWorkoutJson(text) {
   const match = text.match(/```json\s*([\s\S]*?)```/i);
   if (!match) return null;
@@ -25,23 +39,7 @@ function cleanText(text) {
 
 function buildCompactSample(catalog, step, equipmentPref, pausedExercises = []) {
   const pausedIds = new Set(pausedExercises.map((e) => String(e.id)));
-
-  // Separação real por músculo alvo (target), impedindo bíceps no Treino A e tríceps no B
-  const targetsByStep = {
-    workout_A: ['Peitoral', 'Deltoides (Ombros)', 'Tríceps'],
-    workout_B: ['Dorsais', 'Costas Superior', 'Lombar', 'Trapézio', 'Bíceps', 'Antebraço'],
-    workout_C: [
-      'Quadríceps',
-      'Posterior de Coxa',
-      'Glúteos',
-      'Panturrilhas',
-      'Adutores (Parte Interna)',
-      'Abdutores (Glúteo Médio)',
-      'Abdômen'
-    ]
-  };
-
-  const allowedTargets = targetsByStep[step] || targetsByStep.workout_A;
+  const allowedTargets = TARGETS_BY_STEP[step] || TARGETS_BY_STEP.workout_A;
 
   const sortByPref = (list) =>
     [...list].sort((a, b) => {
@@ -51,7 +49,6 @@ function buildCompactSample(catalog, step, equipmentPref, pausedExercises = []) 
       return aMatch - bMatch;
     });
 
-  // Garante cota separada para cada músculo (ex: sempre traz bastante Tríceps no Treino A)
   const result = [];
   const seen = new Set();
 
@@ -84,36 +81,28 @@ function buildCompactSample(catalog, step, equipmentPref, pausedExercises = []) 
 }
 
 function hydrateWorkout(rawWorkout, catalog, pausedExercises = []) {
-  const byId = new Map(catalog.map((ex) => [String(ex.id), ex]));
+  const byId = new Map(catalog.map((ex) => [String(ex.id).trim(), ex]));
+  const byName = new Map(
+    catalog.map((ex) => [(ex.name || '').toLowerCase().trim(), ex])
+  );
   const pausedIds = new Set(pausedExercises.map((e) => String(e.id)));
   const seenIds = new Set();
   const seenNames = new Set();
 
   const exercises = [];
   (rawWorkout.exercises || []).forEach((item, idx) => {
-    const found = byId.get(String(item.id));
-    const uniqueKey = found ? String(found.id) : String(item.id || item.name);
-    const nameKey = (found?.name || item.name || '').toLowerCase().trim();
+    const cleanId = String(item.id || '').trim();
+    const cleanName = (item.name || '').toLowerCase().trim();
+    const found = byId.get(cleanId) || (cleanName ? byName.get(cleanName) : null);
 
+    if (!found) return;
+
+    const uniqueKey = String(found.id);
+    const nameKey = (found.name || '').toLowerCase().trim();
     if (seenIds.has(uniqueKey) || (nameKey && seenNames.has(nameKey))) return;
+
     seenIds.add(uniqueKey);
     if (nameKey) seenNames.add(nameKey);
-
-    if (!found) {
-      exercises.push({
-        id: item.id || `ex-${Date.now()}-${idx}`,
-        name: item.name || 'Exercício',
-        target: item.target || 'Geral',
-        equipmentLabel: item.equipmentLabel || 'Academia',
-        gifUrl: '',
-        images: [],
-        plannedSets: Number(item.plannedSets) || 4,
-        historicalRecord: Number(item.currentWeight) || 20,
-        currentWeight: String(item.currentWeight || '20'),
-        currentReps: String(item.currentReps || '10')
-      });
-      return;
-    }
 
     exercises.push({
       id: `${found.id}-${idx}`,
@@ -130,18 +119,19 @@ function hydrateWorkout(rawWorkout, catalog, pausedExercises = []) {
     });
   });
 
-  // Garante no mínimo 6 exercícios diferentes mesmo se a IA repetir algum
   if (exercises.length < 6 && catalog.length > 0) {
-    const groupsById = {
-      A: ['Peito', 'Ombros', 'Braços'],
-      B: ['Costas', 'Braços'],
-      C: ['Pernas', 'Core']
-    };
-    const allowed = groupsById[rawWorkout.id] || ['Peito', 'Costas', 'Pernas'];
+    const stepKey =
+      rawWorkout.id === 'B'
+        ? 'workout_B'
+        : rawWorkout.id === 'C'
+        ? 'workout_C'
+        : 'workout_A';
+    const allowedTargets = TARGETS_BY_STEP[stepKey] || TARGETS_BY_STEP.workout_A;
 
     for (const ex of catalog) {
       if (exercises.length >= 6) break;
-      if (!allowed.includes(ex.muscleGroup)) continue;
+      const t = (ex.target || '').toLowerCase();
+      if (!allowedTargets.some((at) => at.toLowerCase() === t)) continue;
       if (pausedIds.has(String(ex.id))) continue;
       const nameKey = (ex.name || '').toLowerCase().trim();
       if (seenIds.has(String(ex.id)) || (nameKey && seenNames.has(nameKey))) continue;
@@ -211,6 +201,7 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
 
   const [swapModalExercise, setSwapModalExercise] = useState(null);
   const [swapSearch, setSwapSearch] = useState('');
+  const [swapTargetFilter, setSwapTargetFilter] = useState('');
 
   const [heightInput, setHeightInput] = useState(String(profile.heightCm || 175));
   const [weightInput, setWeightInput] = useState(String(profile.currentWeight || 65));
@@ -254,6 +245,7 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
     setSavedWorkouts([]);
     setPendingWorkout(null);
     setSwapModalExercise(null);
+    setSwapTargetFilter('');
     setMessages([
       {
         role: 'model',
@@ -388,6 +380,8 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
     setSwapModalExercise(null);
   };
 
+  const stepAllowedTargets = TARGETS_BY_STEP[step] || TARGETS_BY_STEP.workout_A;
+
   const swapCandidates = swapModalExercise
     ? catalog
         .filter((ex) => {
@@ -396,13 +390,21 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
           );
           if (alreadyInWorkout) return false;
 
-          const sameTarget =
-            (ex.target || '').toLowerCase() === (swapModalExercise.target || '').toLowerCase();
+          const exTargetLower = (ex.target || '').toLowerCase();
+          const inCurrentStepCategory = stepAllowedTargets.some(
+            (t) => t.toLowerCase() === exTargetLower
+          );
+          if (!inCurrentStepCategory) return false;
+
+          const matchesTarget =
+            swapTargetFilter === 'ALL' ||
+            exTargetLower === (swapTargetFilter || '').toLowerCase();
+
           const matchesSearch =
             !swapSearch.trim() ||
             ex.name.toLowerCase().includes(swapSearch.toLowerCase());
 
-          return sameTarget && matchesSearch;
+          return matchesTarget && matchesSearch;
         })
         .sort((a, b) => {
           if (profile.equipmentPref === 'misto') return 0;
@@ -643,6 +645,7 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
                             disabled={loading}
                             onClick={() => {
                               setSwapSearch('');
+                              setSwapTargetFilter(ex.target || '');
                               setSwapModalExercise(ex);
                             }}
                             title="Trocar este exercício"
@@ -865,6 +868,50 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
               >
                 Pedir para a IA escolher outro automaticamente
               </button>
+
+              {/* Abas de músculo dentro da categoria do treino atual */}
+              <div style={{ display: 'flex', gap: '6px', overflowX: 'auto', paddingBottom: '2px' }}>
+                <button
+                  type="button"
+                  onClick={() => setSwapTargetFilter('ALL')}
+                  style={{
+                    backgroundColor: swapTargetFilter === 'ALL' ? '#22c55e' : '#141d26',
+                    color: swapTargetFilter === 'ALL' ? '#000' : '#d1d5db',
+                    border: '1px solid #222f3e',
+                    borderRadius: '999px',
+                    padding: '5px 10px',
+                    fontSize: '10px',
+                    fontWeight: '800',
+                    whiteSpace: 'nowrap',
+                    cursor: 'pointer'
+                  }}
+                >
+                  Todos
+                </button>
+                {stepAllowedTargets.map((targetName) => {
+                  const active = swapTargetFilter.toLowerCase() === targetName.toLowerCase();
+                  return (
+                    <button
+                      key={targetName}
+                      type="button"
+                      onClick={() => setSwapTargetFilter(targetName)}
+                      style={{
+                        backgroundColor: active ? '#22c55e' : '#141d26',
+                        color: active ? '#000' : '#d1d5db',
+                        border: '1px solid #222f3e',
+                        borderRadius: '999px',
+                        padding: '5px 10px',
+                        fontSize: '10px',
+                        fontWeight: '800',
+                        whiteSpace: 'nowrap',
+                        cursor: 'pointer'
+                      }}
+                    >
+                      {targetName}
+                    </button>
+                  );
+                })}
+              </div>
 
               <input
                 type="text"
