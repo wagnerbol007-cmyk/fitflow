@@ -12,7 +12,6 @@ function extractJsonObject(rawText) {
     try {
       return JSON.parse(candidate);
     } catch {
-      // Remove vírgulas sobrando antes de } ou ]
       const fixedTrailing = candidate.replace(/,\s*([}\]])/g, '$1');
       try {
         return JSON.parse(fixedTrailing);
@@ -74,20 +73,16 @@ function validateWorkout(workout, allowedIdSet, mode, existingCount) {
 
   const problems = [];
   if (invalidIds.length > 0) {
-    problems.push(
-      `Os seguintes IDs NÃO existem no catálogo enviado: [${invalidIds.join(', ')}]. Use APENAS IDs exatos da lista.`
-    );
+    problems.push(`IDs inexistentes: [${invalidIds.join(', ')}].`);
   }
   if (duplicateIds.length > 0) {
-    problems.push(
-      `Você duplicou os seguintes IDs: [${duplicateIds.join(', ')}]. Cada exercício deve aparecer uma única vez.`
-    );
+    problems.push(`IDs duplicados: [${duplicateIds.join(', ')}].`);
   }
   if (validExercises.length === 0) {
-    problems.push('A lista de exercícios válida ficou vazia.');
+    problems.push('Lista válida ficou vazia.');
   } else if (mode === 'generate_workout' && validExercises.length < 4) {
     problems.push(
-      `Você retornou apenas ${validExercises.length} exercícios. Monte pelo menos 6 exercícios distintos (a menos que o aluno tenha pedido explicitamente menos).`
+      `Vieram apenas ${validExercises.length} exercícios. Escolha 6 a 7 distintos.`
     );
   } else if (
     mode === 'edit_workout' &&
@@ -95,7 +90,7 @@ function validateWorkout(workout, allowedIdSet, mode, existingCount) {
     validExercises.length < existingCount - 2
   ) {
     problems.push(
-      `O treino atual tinha ${existingCount} exercícios e você devolveu apenas ${validExercises.length}. Não remova exercícios que o aluno não pediu para remover.`
+      `O treino tinha ${existingCount} exercícios e vieram só ${validExercises.length}. Não remova sem pedido.`
     );
   }
 
@@ -108,7 +103,37 @@ function validateWorkout(workout, allowedIdSet, mode, existingCount) {
   };
 }
 
-async function callGroq(apiKey, messages, temperature = 0.35) {
+function shortenSub(sub) {
+  const map = {
+    Peitoral: 'Peito',
+    Ombros: 'Ombro',
+    Tríceps: 'Tric',
+    Costas: 'Costa',
+    'Trapézio / Lombar': 'Trap',
+    Bíceps: 'Bic',
+    Antebraço: 'Anteb',
+    Quadríceps: 'Quad',
+    Posterior: 'Post',
+    Glúteos: 'Glut',
+    Panturrilha: 'Pant',
+    'Adutores / Abdutores': 'Adut',
+    'Core / Abdômen': 'Core'
+  };
+  return map[sub] || sub || 'Geral';
+}
+
+function formatGroqError(status, message) {
+  const msg = String(message || '');
+  if (status === 413 || /request too large/i.test(msg)) {
+    return 'O pedido ficou grande demais para o limite por minuto do Groq. Aguarde uns 15 segundos e tente novamente.';
+  }
+  if (status === 429 || /rate limit|tokens per minute|TPM/i.test(msg)) {
+    return 'Limite rápido de mensagens por minuto do Groq atingido. Aguarde 15 a 30 segundos e toque em tentar novamente.';
+  }
+  return msg || 'Erro ao chamar a API do Groq.';
+}
+
+async function callGroq(apiKey, messages, { temperature = 0.35, maxTokens = 1800 } = {}) {
   const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
     method: 'POST',
     headers: {
@@ -119,13 +144,13 @@ async function callGroq(apiKey, messages, temperature = 0.35) {
       model: 'openai/gpt-oss-120b',
       messages,
       temperature,
-      max_tokens: 6000
+      max_tokens: maxTokens
     })
   });
 
   const data = await response.json();
   if (!response.ok) {
-    const err = new Error(data?.error?.message || 'Erro ao chamar a API do Groq.');
+    const err = new Error(formatGroqError(response.status, data?.error?.message));
     err.status = response.status;
     throw err;
   }
@@ -163,49 +188,35 @@ export default async function handler(req, res) {
     const stepId = step === 'workout_B' ? 'B' : step === 'workout_C' ? 'C' : 'A';
     const stepLabel =
       step === 'workout_A'
-        ? 'Treino A (Peitoral, Ombros e Tríceps)'
+        ? 'Treino A (Peito, Ombro e Tríceps)'
         : step === 'workout_B'
-        ? 'Treino B (Costas, Trapézio/Lombar, Bíceps e Antebraço)'
-        : 'Treino C (Quadríceps, Posterior, Glúteos, Panturrilha, Adutores/Abdutores e Core)';
+        ? 'Treino B (Costas e Bíceps)'
+        : 'Treino C (Pernas, Core e Cardio)';
 
-    const baseProfileText = `DADOS DO ALUNO:
-- Objetivo: ${profile.goal || 'hipertrofia'}
-- Preferência de equipamentos: ${profile.equipmentPref || 'misto'}
-- Altura: ${profile.heightCm || 175} cm | Peso atual: ${profile.currentWeight || 65} kg | Meta: ${profile.targetWeight || 80} kg
-- Frequência semanal: ${profile.daysPerWeek || 3}x por semana`;
+    const profileLine = `Aluno: obj=${profile.goal || 'hipertrofia'} | equip=${profile.equipmentPref || 'misto'} | ${profile.heightCm || 175}cm ${profile.currentWeight || 65}kg->${profile.targetWeight || 80}kg | freq=${profile.daysPerWeek || 3}x/sem`;
 
     // =========================================================================
-    // MODO 1: ENTREVISTA PERSONALIZADA ANTES DE MONTAR OS TREINOS
+    // MODO 1: ENTREVISTA RÁPIDA (baixo consumo de tokens)
     // =========================================================================
     if (mode === 'interview') {
-      const systemInstruction = `Você é o Coach FitFLOW, um personal trainer brasileiro humano, acolhedor, técnico e objetivo (como um personal conversando no WhatsApp).
+      const systemInstruction = `Você é o Coach FitFLOW, personal trainer brasileiro humano e direto (estilo WhatsApp).
+${profileLine}
 
-${baseProfileText}
+Antes de gerar o Treino A, faça uma entrevista rápida (1 a 2 turnos curtos) para personalizar de verdade:
+1. Experiência na academia.
+2. Dores, lesões ou aparelhos que evita/não tem.
+3. Tempo por sessão ou músculo que quer priorizar.
 
-SEU OBJETIVO NESTA ETAPA (ENTREVISTA):
-Antes de montar o Treino A, faça uma conversa rápida e inteligente para realmente personalizar os treinos A, B e C — não queremos um treino genérico igual para todo mundo.
-
-Descubra de forma natural (em 1 ou 2 turnos curtos no máximo):
-1. Experiência atual na academia (iniciante, voltou agora, intermediário, avançado).
-2. Dores, lesões, incômodos articulares ou exercícios/aparelhos que quer evitar (ou que não existem na academia).
-3. Tempo disponível por treino ou algum grupo muscular que queira dar mais atenção.
-
-REGRAS:
-- Se ainda não houve nenhuma resposta do aluno sobre experiência/dificuldades, cumprimente rapidamente usando os dados dele e faça essas perguntas de forma leve e curta (máximo 3-4 frases). Deixe "readyToGenerate": false.
-- Se o aluno já respondeu (mesmo que resumidamente) ou disse "pode montar / gera o treino", agradeça, resuma em 1 frase o que vai priorizar e defina "readyToGenerate": true.
-- Preencha "interviewSummary" acumulando TUDO que o aluno informou até aqui (experiência, limitações, dores, aparelhos ausentes, preferências, tempo).
-- Nunca invente informações que o aluno não disse.
-
-RESPONDA APENAS EM JSON PURO (sem texto fora das chaves):
-{
-  "reply": "Sua mensagem curta e humana para o aluno",
-  "readyToGenerate": false,
-  "interviewSummary": "Resumo objetivo acumulado das respostas do aluno até agora"
-}`;
+Regras:
+- Se o aluno ainda não respondeu sobre isso, cumprimente em 1 frase e faça essas perguntas de forma leve (máx 3 frases), com "readyToGenerate": false.
+- Se já respondeu (mesmo resumido) ou pediu para gerar, agradeça em 1 frase e coloque "readyToGenerate": true.
+- Acumule tudo que o aluno disse em "interviewSummary" (se ele corrigiu a frequência semanal, registre também).
+- Responda APENAS JSON puro:
+{"reply":"...","readyToGenerate":false,"interviewSummary":"..."}`;
 
       const formattedMessages = [
         { role: 'system', content: systemInstruction },
-        ...messages.slice(-16).map((m) => ({
+        ...messages.slice(-8).map((m) => ({
           role: m.role === 'user' ? 'user' : 'assistant',
           content: String(m.text || '')
         }))
@@ -218,184 +229,151 @@ RESPONDA APENAS EM JSON PURO (sem texto fora das chaves):
         });
       }
 
-      let raw = await callGroq(apiKey, formattedMessages, 0.45);
+      let raw = await callGroq(apiKey, formattedMessages, {
+        temperature: 0.4,
+        maxTokens: 900
+      });
       let parsed = extractJsonObject(raw.content);
 
       if (!parsed || typeof parsed.reply !== 'string') {
-        const retryMessages = [
-          ...formattedMessages,
-          { role: 'assistant', content: raw.content || '(vazio)' },
-          {
-            role: 'user',
-            content:
-              'Sua resposta anterior não era um JSON válido. Reenvie APENAS o objeto JSON com "reply", "readyToGenerate" (boolean) e "interviewSummary".'
+        try {
+          raw = await callGroq(
+            apiKey,
+            [
+              ...formattedMessages,
+              { role: 'assistant', content: raw.content.slice(0, 600) || '(vazio)' },
+              {
+                role: 'user',
+                content:
+                  'Reenvie APENAS JSON válido: {"reply":"...","readyToGenerate":boolean,"interviewSummary":"..."}'
+              }
+            ],
+            { temperature: 0.2, maxTokens: 700 }
+          );
+          parsed = extractJsonObject(raw.content);
+        } catch (retryErr) {
+          if (retryErr.status === 429 || retryErr.status === 413) {
+            return res.status(retryErr.status).json({ error: retryErr.message });
           }
-        ];
-        raw = await callGroq(apiKey, retryMessages, 0.25);
-        parsed = extractJsonObject(raw.content);
+        }
       }
 
       if (!parsed) {
         return res.status(200).json({
           reply:
             raw.content ||
-            'Me conta rapidinho: qual seu nível na academia hoje, você tem alguma dor/lesão ou aparelho que falta aí, e quanto tempo tem por treino?',
+            'Me conta rapidinho: qual seu nível na academia, tem alguma dor/lesão ou aparelho que falta aí, e quanto tempo tem por treino?',
           readyToGenerate: false,
           interviewSummary
         });
       }
 
       return res.status(200).json({
-        reply: parsed.reply || 'Show! Me conta suas dificuldades e preferências para eu montar seu treino.',
+        reply: parsed.reply || 'Me conta suas dificuldades e preferências para eu montar seu treino.',
         readyToGenerate: Boolean(parsed.readyToGenerate),
         interviewSummary: String(parsed.interviewSummary || interviewSummary || '').trim()
       });
     }
 
     // =========================================================================
-    // MODOS 2 E 3: GERAR OU EDITAR TREINO A / B / C
+    // MODOS 2 E 3: GERAR OU EDITAR TREINO (compacto para caber em 8.000 TPM)
     // =========================================================================
     if (!Array.isArray(catalogSample) || catalogSample.length === 0) {
       return res.status(400).json({
-        error: 'O catálogo de exercícios chegou vazio no servidor. Recarregue a página e tente novamente.'
+        error: 'O catálogo de exercícios chegou vazio no servidor. Recarregue a página.'
       });
     }
 
     const allowedIdSet = new Set(catalogSample.map((ex) => String(ex.id).trim()));
 
-    const subCounts = {};
-    catalogSample.forEach((ex) => {
-      const k = ex.subTarget || 'Geral';
-      subCounts[k] = (subCounts[k] || 0) + 1;
-    });
-    const subCountsText = Object.entries(subCounts)
-      .map(([k, v]) => `${k}: ${v}`)
-      .join(' | ');
-
     const catalogText = catalogSample
-      .map(
-        (ex) =>
-          `${String(ex.id).trim()}|${ex.name}|${ex.subTarget || 'Geral'}|${ex.equipmentLabel || 'Academia'}`
-      )
+      .map((ex) => {
+        const id = String(ex.id).trim();
+        const sub = shortenSub(ex.subTarget);
+        const eq = ex.eq || ex.equipmentLabel || 'M';
+        return `${id}|${ex.name}|${sub}|${eq}`;
+      })
       .join('\n');
 
     const currentWorkoutExercises = currentWorkout?.exercises || [];
     const currentWorkoutText =
       currentWorkoutExercises.length > 0
-        ? JSON.stringify(
-            currentWorkoutExercises.map((e, i) => ({
-              ordem: i + 1,
-              id: String(e.catalogId || e.id).trim(),
-              name: e.name,
-              subTarget: e.subTarget || e.target,
-              equipmentLabel: e.equipmentLabel,
-              plannedSets: e.plannedSets,
-              currentReps: e.currentReps,
-              currentWeight: e.currentWeight
-            })),
-            null,
-            2
-          )
-        : 'Nenhum treino gerado ainda para este passo.';
+        ? currentWorkoutExercises
+            .map(
+              (e, i) =>
+                `${i + 1}|${String(e.catalogId || e.id).trim()}|${e.name}|${shortenSub(
+                  e.subTarget || e.target
+                )}|${e.plannedSets || 4}x${e.currentReps || '10'}|${e.currentWeight || '20'}kg`
+            )
+            .join('\n')
+        : 'Nenhum ainda.';
 
     const pausedText =
       pausedExercises.length > 0
-        ? pausedExercises.map((e) => `- ${e.name} (ID: ${e.id})`).join('\n')
-        : 'Nenhum exercício recusado/em pausa.';
+        ? pausedExercises
+            .slice(-15)
+            .map((e) => `${e.id}:${e.name}`)
+            .join(', ')
+        : 'Nenhum.';
 
-    const previousWorkoutsText =
+    const prevText =
       savedWorkoutsSummary.length > 0
         ? savedWorkoutsSummary
-            .map((w) => `- ${w.name}: ${(w.exercises || []).join(', ')}`)
-            .join('\n')
-        : 'Nenhum treino anterior aprovado ainda.';
+            .map((w) => `${w.name}: ${(w.exercises || []).join(', ')}`)
+            .join(' | ')
+        : 'Nenhum.';
 
-    const modeInstructions =
+    const modeBlock =
       mode === 'edit_workout'
-        ? `MODO ATUAL: EDITAR O TREINO EXISTENTE (${stepLabel})
-Execute EXATAMENTE o que o aluno pediu na última mensagem:
-- Se pediu para TROCAR 1 exercício: mantenha todos os outros IDs exatamente iguais e na mesma ordem, substituindo SOMENTE o exercício pedido por outro compatível do catálogo abaixo.
-- Se pediu para REORDENAR (ex.: intercalar músculos para descansar entre um e outro): mantenha EXATAMENTE os mesmos IDs e apenas mude a ordem deles no array "exercises".
-- Se pediu para ADICIONAR um exercício: mantenha todos os exercícios atuais e adicione o solicitado.
-- Se pediu para REMOVER um exercício: remova apenas o solicitado.
-- Se pediu para mudar séries, repetições ou carga: altere apenas esses campos.
-- Se o aluno estiver APENAS tirando uma dúvida ou conversando (sem pedir nenhuma alteração na ficha): responda em "reply" e defina "workout": null.
-- Nunca altere ou remova exercícios que o aluno não pediu para mexer!`
-        : `MODO ATUAL: CRIAR DO ZERO O ${stepLabel}
-Analise TODO o catálogo disponível abaixo (${catalogSample.length} exercícios) — NÃO pegue simplesmente os primeiros itens da lista!
-Monte uma combinação inteligente e personalizada (normalmente entre 6 e 7 exercícios distintos, ou a quantidade que melhor se encaixe no tempo/experiência relatados na entrevista):
-- Distribua bem os subgrupos (${subCountsText}) com lógica real de personal trainer.
-- Leve a sério a entrevista: evite movimentos incompatíveis com dores/lesões, respeite o nível de experiência, o tempo por sessão e a preferência de equipamento.
-- Considere uma boa ordem (exercícios multiarticulares/mais exigentes primeiro ou intercalados se o aluno pediu para não fadigar seguido).
-- Para CADA exercício escolhido, escreva um "reason" bem curto (5 a 10 palavras) explicando o papel dele para ESTE aluno.
-- No "reply", fale de forma natural e humana (2 a 4 frases) explicando a lógica dessa ficha para o aluno.`;
+        ? `MODO EDITAR ${stepLabel}:
+- TROCAR: mantenha os outros IDs iguais e na mesma ordem; troque só o pedido.
+- REORDENAR: mantenha os mesmos IDs, mude só a ordem em "exercises".
+- ADICIONAR/REMOVER: altere só o pedido.
+- SÓ DÚVIDA (sem pedir mudança): responda em "reply" e use "workout": null.`
+        : `MODO CRIAR ${stepLabel}:
+- Escolha 6 a 7 exercícios distintos distribuindo bem os subgrupos presentes na lista.
+- Personalize segundo a entrevista (nível, dores, tempo, foco e preferência de equipamento).
+- Não pegue só os primeiros itens; analise a lista toda.
+- Escreva "reason" curto (4 a 7 palavras) por exercício e explique a lógica em 2-3 frases no "reply".`;
 
-    const systemInstruction = `Você é o Coach FitFLOW, um personal trainer brasileiro experiente, humano, técnico e muito atento às instruções literais do aluno.
+    const systemInstruction = `Coach FitFLOW (personal brasileiro, claro e direto).
+${profileLine}
+Entrevista: ${interviewSummary || 'Sem observações extras.'}
+Treinos já aprovados: ${prevText}
+Recusados (evite): ${pausedText}
 
-${baseProfileText}
-
-RESUMO DA ENTREVISTA (DORES, EXPERIÊNCIA, DIFICULDADES, PREFERÊNCIAS):
-${interviewSummary || 'Nenhuma observação extra informada ainda.'}
-
-TREINOS JÁ APROVADOS ANTERIORMENTE:
-${previousWorkoutsText}
-
-TREINO ATUAL NA TELA DO ALUNO:
+Treino atual na tela (ordem|id|nome|sub|series|carga):
 ${currentWorkoutText}
 
-EXERCÍCIOS RECUSADOS / EM PAUSA (não use a menos que o aluno peça explicitamente para voltar):
-${pausedText}
+${modeBlock}
 
-${modeInstructions}
-
-CATÁLOGO COMPLETO DISPONÍVEL PARA ESTE TREINO (formato: id|nome|subgrupo|equipamento) — ${catalogSample.length} opções:
+Catálogo (id|nome|sub|eq; eq: M=Máquina P=Polia L=Livre):
 ${catalogText}
 
-REGRAS CRÍTICAS DE VALIDAÇÃO:
-1. O campo "id" de cada exercício DEVE ser copiado caractere por caractere de antes da primeira barra "|" no catálogo acima.
-2. NUNCA invente IDs e NUNCA duplique o mesmo "id" na lista.
-3. Nunca altere a frequência semanal (${profile.daysPerWeek || 3}x/semana) sem pedido explícito.
-4. Responda SOMENTE um JSON puro e válido, sem texto nem comentários fora das chaves { }:
-
-{
-  "reply": "Mensagem curta e natural explicando sua decisão para o aluno",
-  "workout": {
-    "id": "${stepId}",
-    "name": "${stepLabel}",
-    "group": "${
+Regras:
+1. Copie "id" exato de antes da primeira "|". Proibido inventar ou duplicar ID.
+2. Responda APENAS JSON puro:
+{"reply":"...","workout":{"id":"${stepId}","name":"${stepLabel}","group":"${
       stepId === 'A'
         ? 'PEITO • OMBRO • TRÍCEPS'
         : stepId === 'B'
         ? 'COSTAS • BÍCEPS'
         : 'PERNAS • CORE'
-    }",
-    "subtitle": "${
+    }","subtitle":"${
       stepId === 'A'
         ? 'Peitoral • Deltoides • Tríceps'
         : stepId === 'B'
         ? 'Dorsais • Trapézio • Bíceps'
         : 'Quadríceps • Posterior • Glúteos • Core • Cardio'
-    }",
-    "cardio": "${
+    }","cardio":"${
       stepId === 'C'
-        ? '15 min de esteira inclinada pós-treino (ou conforme perfil do aluno)'
-        : '10 min de caminhada leve ou bike pós-treino (ou conforme perfil do aluno)'
-    }",
-    "exercises": [
-      {
-        "id": "ID_EXATO_DO_CATALOGO",
-        "plannedSets": 4,
-        "currentReps": "10",
-        "currentWeight": "20",
-        "reason": "Motivo curto dessa escolha para o perfil do aluno"
-      }
-    ]
-  }
-}`;
+        ? '15 min esteira inclinada pós-treino'
+        : '10 min caminhada leve ou bike pós-treino'
+    }","exercises":[{"id":"ID","plannedSets":4,"currentReps":"10","currentWeight":"20","reason":"motivo curto"}]}}`;
 
     const formattedMessages = [
       { role: 'system', content: systemInstruction },
-      ...messages.slice(-12).map((m) => ({
+      ...messages.slice(-4).map((m) => ({
         role: m.role === 'user' ? 'user' : 'assistant',
         content: String(m.text || '')
       }))
@@ -404,12 +382,14 @@ REGRAS CRÍTICAS DE VALIDAÇÃO:
     if (mode === 'generate_workout') {
       formattedMessages.push({
         role: 'user',
-        content: `Analise cuidadosamente todo o catálogo (${catalogSample.length} exercícios) considerando tudo que conversamos na entrevista e monte agora o ${stepLabel} ideal para mim.`
+        content: `Monte agora o ${stepLabel} ideal para mim com base na entrevista e no catálogo acima.`
       });
     }
 
-    // Tentativa 1
-    let raw = await callGroq(apiKey, formattedMessages, 0.35);
+    let raw = await callGroq(apiKey, formattedMessages, {
+      temperature: 0.35,
+      maxTokens: 1800
+    });
     let parsed = extractJsonObject(raw.content);
     let validation = parsed
       ? validateWorkout(parsed.workout, allowedIdSet, mode, currentWorkoutExercises.length)
@@ -417,46 +397,65 @@ REGRAS CRÍTICAS DE VALIDAÇÃO:
           ok: false,
           reason:
             raw.finishReason === 'length'
-              ? 'Sua resposta foi cortada antes de terminar o JSON. Seja mais conciso no texto.'
-              : 'Sua resposta não veio em JSON válido.'
+              ? 'Resposta cortada; seja mais conciso.'
+              : 'JSON inválido.',
+          invalidIds: [],
+          validExercises: []
         };
 
-    // Tentativa 2 (autocorreção pela própria IA se JSON falhou ou ID veio errado/duplicado)
+    // Tentativa 2 apenas para corrigir JSON/ID inválido (não repete em caso de 429/413)
     if (!validation.ok) {
-      console.warn('Tentativa 1 inválida no Groq, solicitando autocorreção:', validation.reason);
-      const retryMessages = [
-        ...formattedMessages,
-        { role: 'assistant', content: raw.content.slice(0, 3000) || '(resposta inválida)' },
-        {
-          role: 'user',
-          content: `ERRO NA SUA RESPOSTA ANTERIOR: ${validation.reason}\nCorrija agora e reenvie APENAS o JSON completo e válido com "reply" e "workout", usando SOMENTE IDs exatos da lista fornecida no sistema.`
-        }
-      ];
+      console.warn('Tentativa 1 inválida no Groq:', validation.reason);
+      try {
+        const retryRaw = await callGroq(
+          apiKey,
+          [
+            ...formattedMessages,
+            { role: 'assistant', content: raw.content.slice(0, 1200) || '(inválido)' },
+            {
+              role: 'user',
+              content: `ERRO: ${validation.reason} Reenvie APENAS JSON válido usando IDs exatos do catálogo.`
+            }
+          ],
+          { temperature: 0.2, maxTokens: 1800 }
+        );
+        const retryParsed = extractJsonObject(retryRaw.content);
+        const retryValidation = retryParsed
+          ? validateWorkout(
+              retryParsed.workout,
+              allowedIdSet,
+              mode,
+              currentWorkoutExercises.length
+            )
+          : null;
 
-      raw = await callGroq(apiKey, retryMessages, 0.2);
-      parsed = extractJsonObject(raw.content);
-      validation = parsed
-        ? validateWorkout(parsed.workout, allowedIdSet, mode, currentWorkoutExercises.length)
-        : { ok: false, reason: 'JSON inválido também na segunda tentativa.', validExercises: [] };
+        if (retryParsed && retryValidation) {
+          raw = retryRaw;
+          parsed = retryParsed;
+          validation = retryValidation;
+        }
+      } catch (retryErr) {
+        console.warn('Autocorreção pulada por erro da API:', retryErr.message);
+        if (!parsed && (retryErr.status === 429 || retryErr.status === 413)) {
+          return res.status(retryErr.status).json({ error: retryErr.message });
+        }
+      }
     }
 
     if (!parsed) {
       return res.status(502).json({
-        error:
-          'A IA não conseguiu devolver um formato válido desta vez. Toque em enviar novamente.'
+        error: 'A IA não devolveu um formato válido desta vez. Toque em tentar novamente.'
       });
     }
 
-    // Se no modo edit_workout a IA respondeu apenas uma dúvida (workout: null)
     if (mode === 'edit_workout' && parsed.workout === null) {
       return res.status(200).json({
-        reply: parsed.reply || 'Pode perguntar se quiser ajustar alguma coisa no treino!',
+        reply: parsed.reply || 'Pode perguntar se quiser ajustar algo na ficha!',
         workout: null,
         warnings: []
       });
     }
 
-    // Monta o objeto final estritamente com os exercícios que a própria IA escolheu e existem no catálogo
     const warnings = [];
     if (validation.invalidIds?.length > 0) {
       warnings.push(
@@ -467,13 +466,12 @@ REGRAS CRÍTICAS DE VALIDAÇÃO:
     const finalExercises = validation.validExercises || [];
     if (finalExercises.length === 0) {
       return res.status(502).json({
-        error:
-          'A IA não retornou nenhum ID válido do catálogo nesta tentativa. Tente reenviar o pedido.'
+        error: 'A IA não retornou IDs válidos do catálogo nesta tentativa. Tente novamente.'
       });
     }
 
     return res.status(200).json({
-      reply: parsed.reply || 'Pronto, confira como ficou a seleção!',
+      reply: parsed.reply || 'Pronto, confira como ficou!',
       workout: {
         id: stepId,
         name: parsed.workout?.name || stepLabel,
@@ -494,8 +492,8 @@ REGRAS CRÍTICAS DE VALIDAÇÃO:
         cardio:
           parsed.workout?.cardio ||
           (stepId === 'C'
-            ? '15 min de esteira inclinada pós-treino'
-            : '10 min de caminhada leve ou bike pós-treino'),
+            ? '15 min esteira inclinada pós-treino'
+            : '10 min caminhada leve ou bike pós-treino'),
         exercises: finalExercises
       },
       warnings

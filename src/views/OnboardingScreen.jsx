@@ -47,12 +47,28 @@ const SUBTARGET_COLORS = {
   'Core / Abdômen': { bg: 'rgba(234, 179, 8, 0.16)', text: '#fde047', border: 'rgba(234, 179, 8, 0.35)' }
 };
 
+const STOP_WORDS = new Set([
+  'para', 'como', 'mais', 'menos', 'quero', 'queria', 'tenho', 'pode', 'troca', 'trocar',
+  'troque', 'coloca', 'colocar', 'coloque', 'muda', 'mudar', 'mude', 'exercicio', 'exercicios',
+  'treino', 'treinos', 'aparelho', 'aparelhos', 'academia', 'fazer', 'faco', 'gosto', 'muito',
+  'pouco', 'todos', 'tudo', 'mesmo', 'agora', 'tambem', 'ainda', 'porque', 'sobre', 'minha',
+  'meus', 'seus', 'essa', 'esse', 'esta', 'este', 'isso', 'aqui', 'entre', 'depois', 'antes',
+  'vezes', 'semana', 'hora', 'horas', 'dias', 'lesao', 'lesoes', 'dores', 'nenhum', 'nenhuma',
+  'gracas', 'deus', 'tento', 'pelo', 'pela', 'umas', 'além', 'outro', 'outra', 'outros', 'lugar',
+  'ordem', 'serie', 'series', 'carga', 'peso', 'acha', 'acho', 'ficar', 'ficou', 'foca', 'focar'
+]);
+
 function normalizeText(str) {
   return String(str || '')
     .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .trim();
+}
+
+function extractKeywords(text) {
+  const tokens = normalizeText(text).split(/[^a-z0-9]+/);
+  return Array.from(new Set(tokens.filter((t) => t.length >= 4 && !STOP_WORDS.has(t))));
 }
 
 function detectEquipCategory(ex) {
@@ -65,23 +81,26 @@ function detectEquipCategory(ex) {
   return 'livre';
 }
 
+function equipShortCode(equipCat) {
+  if (equipCat === 'maquina') return 'M';
+  if (equipCat === 'polia') return 'P';
+  return 'L';
+}
+
 // Classificador único e rigoroso: impede bíceps no A, tríceps no B e pernas/glúteos em ombros
 function classifyExercise(ex) {
   const name = normalizeText(ex.name);
   const target = normalizeText(ex.target);
   const group = normalizeText(ex.muscleGroup);
 
-  // 1) Ignora itens puramente de cardio na seleção de musculação
   if (/cardio|aerob/.test(target) || /esteira|eliptico|bicicleta ergom|treadmill|elliptical|jumping jack|polichinelo|burpee|corrida/.test(name)) {
     return { workout: null, subTarget: 'Cardio' };
   }
 
-  // 2) Antebraço (antes de rosca genérica)
   if (/antebrac|forearm|punho|wrist/.test(`${target} ${name}`)) {
     return { workout: 'B', subTarget: 'Antebraço' };
   }
 
-  // 3) Bíceps explícito (bloqueado fora do Treino B)
   if (
     /bicep|braquial|brachialis/.test(target) ||
     /rosca|scott|concentrad|martelo|\bcurl\b/.test(name) ||
@@ -90,7 +109,6 @@ function classifyExercise(ex) {
     return { workout: 'B', subTarget: 'Bíceps' };
   }
 
-  // 4) Tríceps explícito (bloqueado fora do Treino A)
   if (
     /tricep/.test(target) ||
     /tricep|testa|frances|coice|pushdown|kickback|skull\s?crush|mergulho|paralela|\bdip\b/.test(name) ||
@@ -99,7 +117,6 @@ function classifyExercise(ex) {
     return { workout: 'A', subTarget: 'Tríceps' };
   }
 
-  // 5) Pernas e Core (antes de palavras genéricas como "elevação" ou "extensão")
   if (/panturrilh|gemeos|soleo|calves|\bcalf\b/.test(`${target} ${name}`)) {
     return { workout: 'C', subTarget: 'Panturrilha' };
   }
@@ -119,7 +136,6 @@ function classifyExercise(ex) {
     return { workout: 'C', subTarget: 'Quadríceps' };
   }
 
-  // 6) Ombros (inclui crucifixo/voador inverso)
   if (
     /deltoid|ombro|shoulder|\bdelt\b|manguito|rotator/.test(target) ||
     (/crucifixo inverso|voador inverso|peck deck inverso|rear delt/.test(name)) ||
@@ -128,7 +144,6 @@ function classifyExercise(ex) {
     return { workout: 'A', subTarget: 'Ombros' };
   }
 
-  // 7) Peitoral
   if (
     /peit|pectoral|chest/.test(target) ||
     /supino|crucifixo|voador|peck deck|crossover|flexao de braco|push[- ]?up|bench press|chest press|\bfly\b/.test(name)
@@ -136,7 +151,6 @@ function classifyExercise(ex) {
     return { workout: 'A', subTarget: 'Peitoral' };
   }
 
-  // 8) Trapézio e Lombar
   if (
     /trapez|lombar|erector|lower back|\btrap/.test(target) ||
     /encolhimento|shrug|hiperextens|extensao lombar|bom dia|good morning/.test(name)
@@ -144,7 +158,6 @@ function classifyExercise(ex) {
     return { workout: 'B', subTarget: 'Trapézio / Lombar' };
   }
 
-  // 9) Costas / Dorsais
   if (
     /dorsal|costa|\blats?\b|\bback\b|upper back/.test(target) ||
     /puxada|remada|barra fixa|pull[- ]?up|chin[- ]?up|pulldown|pullover|serrote|\brow\b|levantamento terra/.test(name)
@@ -152,14 +165,12 @@ function classifyExercise(ex) {
     return { workout: 'B', subTarget: 'Costas' };
   }
 
-  // 10) Fallback seguro por muscleGroup APENAS quando NÃO for "Braços" (que mistura bíceps e tríceps)
   if (/peit|chest/.test(group)) return { workout: 'A', subTarget: 'Peitoral' };
   if (/ombro|deltoid|shoulder/.test(group)) return { workout: 'A', subTarget: 'Ombros' };
   if (/costa|dorsal|back/.test(group)) return { workout: 'B', subTarget: 'Costas' };
   if (/perna|leg|glute|coxa/.test(group)) return { workout: 'C', subTarget: 'Quadríceps' };
   if (/core|abdom/.test(group)) return { workout: 'C', subTarget: 'Core / Abdômen' };
 
-  // Itens ambíguos (ex.: "Braços" sem especificar bíceps/tríceps) ficam fora para não contaminar os treinos
   return { workout: null, subTarget: 'Outro' };
 }
 
@@ -172,75 +183,114 @@ function shuffleArray(list) {
   return arr;
 }
 
-// Monta o pool completo embaralhado daquele treino (até 380 opções, sempre preservando os IDs já em tela)
-function buildFullSplitSample(catalog, step, pausedExercises = [], currentWorkout = null) {
+// Monta amostra inteligente, embaralhada e compacta para caber nos 8.000 TPM do Groq free tier
+function buildSmartSplitSample({
+  catalog,
+  step,
+  mode,
+  equipmentPref,
+  pausedExercises = [],
+  currentWorkout = null,
+  hintText = ''
+}) {
   const splitLetter = step === 'workout_B' ? 'B' : step === 'workout_C' ? 'C' : 'A';
+  const maxTotal = mode === 'edit_workout' ? 85 : 105;
   const pausedIds = new Set(pausedExercises.map((e) => String(e.id).trim()));
   const activeIds = new Set(
     (currentWorkout?.exercises || []).map((e) => String(e.catalogId || e.id).trim())
   );
 
-  const bySubTarget = new Map();
+  const keywords = extractKeywords(hintText);
+  const normHint = normalizeText(hintText);
+  const boostPolia = /polia|cabo|corda|pulley/.test(normHint);
+  const boostLivre = /halter|barra|livre|corporal|anil/.test(normHint);
+  const boostMaquina = /maquina|smith|articulad/.test(normHint);
+
   const activeItems = [];
+  const keywordMatches = [];
+  const bySubPref = new Map();
+  const bySubOther = new Map();
 
   for (const ex of catalog) {
     const exId = String(ex.id).trim();
     const cls = classifyExercise(ex);
     if (cls.workout !== splitLetter) continue;
 
-    const item = {
+    const eqCat = detectEquipCategory(ex);
+    const compactItem = {
       id: exId,
       name: ex.name,
       subTarget: cls.subTarget,
-      equipmentLabel: ex.equipmentLabel || 'Academia'
+      eq: equipShortCode(eqCat)
     };
 
     if (activeIds.has(exId)) {
-      activeItems.push(item);
+      activeItems.push(compactItem);
       continue;
     }
     if (pausedIds.has(exId)) continue;
 
-    if (!bySubTarget.has(cls.subTarget)) bySubTarget.set(cls.subTarget, []);
-    bySubTarget.get(cls.subTarget).push(item);
+    const exSearchable = normalizeText(`${ex.name} ${ex.equipmentLabel || ''}`);
+    const hasKeywordHit = keywords.some((kw) => exSearchable.includes(kw));
+    if (hasKeywordHit) {
+      keywordMatches.push(compactItem);
+    }
+
+    const isPreferred =
+      equipmentPref === 'misto' ||
+      eqCat === equipmentPref ||
+      (boostPolia && eqCat === 'polia') ||
+      (boostLivre && eqCat === 'livre') ||
+      (boostMaquina && eqCat === 'maquina');
+
+    const bucketMap = isPreferred ? bySubPref : bySubOther;
+    if (!bucketMap.has(cls.subTarget)) bucketMap.set(cls.subTarget, []);
+    bucketMap.get(cls.subTarget).push(compactItem);
   }
 
-  // Embaralha cada subgrupo para nunca enviar sempre os mesmos itens do topo
-  const MAX_TOTAL = 380;
-  const subKeys = Array.from(bySubTarget.keys());
-  const shuffledBuckets = subKeys.map((k) => shuffleArray(bySubTarget.get(k)));
-  const totalAvailable = shuffledBuckets.reduce((acc, b) => acc + b.length, 0) + activeItems.length;
-
-  let chosen = [...activeItems];
+  const chosen = [...activeItems];
   const seen = new Set(activeItems.map((i) => i.id));
 
-  if (totalAvailable <= MAX_TOTAL) {
-    shuffledBuckets.forEach((bucket) => {
-      bucket.forEach((item) => {
+  // Primeiro garante itens que batem com o que o aluno acabou de mencionar (ex.: "corda", "halter")
+  for (const item of shuffleArray(keywordMatches).slice(0, 20)) {
+    if (chosen.length >= maxTotal) break;
+    if (!seen.has(item.id)) {
+      seen.add(item.id);
+      chosen.push(item);
+    }
+  }
+
+  // Depois preenche em round-robin entre os subgrupos (embaralhando 70% preferido + 30% alternativo)
+  const subKeys = Array.from(new Set([...bySubPref.keys(), ...bySubOther.keys()]));
+  const mixedBuckets = subKeys.map((k) => {
+    const pref = shuffleArray(bySubPref.get(k) || []);
+    const other = shuffleArray(bySubOther.get(k) || []);
+    if (equipmentPref === 'misto') return shuffleArray([...pref, ...other]);
+    const combined = [];
+    let pi = 0;
+    let oi = 0;
+    while (pi < pref.length || oi < other.length) {
+      for (let r = 0; r < 3 && pi < pref.length; r++) combined.push(pref[pi++]);
+      if (oi < other.length) combined.push(other[oi++]);
+    }
+    return combined;
+  });
+
+  let cursor = 0;
+  let added = true;
+  while (chosen.length < maxTotal && added) {
+    added = false;
+    for (const bucket of mixedBuckets) {
+      if (cursor < bucket.length && chosen.length < maxTotal) {
+        const item = bucket[cursor];
         if (!seen.has(item.id)) {
           seen.add(item.id);
           chosen.push(item);
         }
-      });
-    });
-  } else {
-    // Round-robin entre os subgrupos embaralhados garante cobertura equilibrada de todos os músculos
-    let cursor = 0;
-    let addedSomething = true;
-    while (chosen.length < MAX_TOTAL && addedSomething) {
-      addedSomething = false;
-      for (const bucket of shuffledBuckets) {
-        if (cursor < bucket.length && chosen.length < MAX_TOTAL) {
-          const item = bucket[cursor];
-          if (!seen.has(item.id)) {
-            seen.add(item.id);
-            chosen.push(item);
-          }
-          addedSomething = true;
-        }
+        added = true;
       }
-      cursor++;
     }
+    cursor++;
   }
 
   return shuffleArray(chosen);
@@ -339,7 +389,6 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
   const [loadingText, setLoadingText] = useState('Coach está analisando...');
   const [saving, setSaving] = useState(false);
 
-  // Microfone (fala -> texto)
   const [isListening, setIsListening] = useState(false);
   const [voiceError, setVoiceError] = useState('');
   const recognitionRef = useRef(null);
@@ -485,7 +534,8 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
     activePaused = pausedExercises,
     activeCurrentWorkout = pendingWorkout,
     activeInterviewSummary = interviewSummary,
-    activeSavedWorkouts = savedWorkouts
+    activeSavedWorkouts = savedWorkouts,
+    hintText = ''
   }) => {
     setLoading(true);
     setLoadingText(
@@ -493,7 +543,7 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
         ? 'Coach está lendo suas respostas...'
         : mode === 'edit_workout'
         ? 'Coach está ajustando exatamente o que você pediu...'
-        : 'Coach está analisando todo o catálogo para personalizar seu treino...'
+        : 'Coach está escolhendo os exercícios ideais para você...'
     );
 
     try {
@@ -502,12 +552,16 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
 
       if (mode !== 'interview') {
         fullCatalog = await ensureCatalog();
-        compactSample = buildFullSplitSample(
-          fullCatalog,
-          targetStep,
-          activePaused,
-          activeCurrentWorkout
-        );
+        const combinedHint = `${activeInterviewSummary || ''} ${hintText || ''}`.trim();
+        compactSample = buildSmartSplitSample({
+          catalog: fullCatalog,
+          step: targetStep,
+          mode,
+          equipmentPref: currentProfile.equipmentPref,
+          pausedExercises: activePaused,
+          currentWorkout: activeCurrentWorkout,
+          hintText: combinedHint
+        });
         if (compactSample.length === 0) {
           throw new Error('Nenhum exercício válido foi classificado para este treino.');
         }
@@ -518,6 +572,9 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
         exercises: (w.exercises || []).map((e) => e.name)
       }));
 
+      const messagesToSend =
+        mode === 'interview' ? convoMessages.slice(-8) : convoMessages.slice(-4);
+
       const response = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -525,7 +582,7 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
           mode,
           step: targetStep,
           profile: currentProfile,
-          messages: convoMessages.slice(-16),
+          messages: messagesToSend,
           catalogSample: compactSample,
           currentWorkout: activeCurrentWorkout,
           pausedExercises: activePaused,
@@ -558,7 +615,8 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
             activePaused,
             activeCurrentWorkout: null,
             activeInterviewSummary: nextSummary,
-            activeSavedWorkouts
+            activeSavedWorkouts,
+            hintText: nextSummary
           });
           return;
         }
@@ -589,7 +647,7 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
         ...prev,
         {
           role: 'model',
-          text: `Ops, deu erro (${err.message}). Tenta enviar novamente.`
+          text: `Ops, deu erro (${err.message})`
         }
       ]);
     } finally {
@@ -692,7 +750,18 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
       targetStep: 'workout_A',
       convoMessages: nextMsgs,
       activeCurrentWorkout: null,
-      activeInterviewSummary: summaryFallback
+      activeInterviewSummary: summaryFallback,
+      hintText: summaryFallback
+    });
+  };
+
+  const handleRetryGenerateCurrentWorkout = async () => {
+    if (loading || !step.startsWith('workout_')) return;
+    await callAi({
+      mode: 'generate_workout',
+      targetStep: step,
+      activeCurrentWorkout: null,
+      hintText: interviewSummary
     });
   };
 
@@ -705,11 +774,8 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
       : [...pausedExercises, { id: exId, name: exercise.name }];
     setPausedExercises(nextPaused);
 
-    const userMsg = {
-      role: 'user',
-      text: `Troque o exercício "${exercise.name}" (${exercise.subTarget || exercise.target}) por outro diferente que faça sentido para meu perfil, mantendo todos os outros exercícios e a ordem exatamente iguais.`
-    };
-    const nextMsgs = [...messages, userMsg];
+    const requestText = `Troque "${exercise.name}" (${exercise.subTarget || exercise.target}) por outro diferente que faça sentido para meu perfil, mantendo todos os outros exercícios e a ordem exatamente iguais.`;
+    const nextMsgs = [...messages, { role: 'user', text: requestText }];
     setMessages(nextMsgs);
 
     await callAi({
@@ -717,7 +783,8 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
       targetStep: step,
       convoMessages: nextMsgs,
       activePaused: nextPaused,
-      activeCurrentWorkout: pendingWorkout
+      activeCurrentWorkout: pendingWorkout,
+      hintText: `${exercise.subTarget || ''} ${exercise.target || ''}`
     });
   };
 
@@ -795,7 +862,8 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
         targetStep: 'workout_B',
         convoMessages: nextMsgs,
         activeCurrentWorkout: null,
-        activeSavedWorkouts: updatedWorkouts
+        activeSavedWorkouts: updatedWorkouts,
+        hintText: interviewSummary
       });
       return;
     }
@@ -812,7 +880,8 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
         targetStep: 'workout_C',
         convoMessages: nextMsgs,
         activeCurrentWorkout: null,
-        activeSavedWorkouts: updatedWorkouts
+        activeSavedWorkouts: updatedWorkouts,
+        hintText: interviewSummary
       });
       return;
     }
@@ -854,7 +923,8 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
         mode: pendingWorkout ? 'edit_workout' : 'generate_workout',
         targetStep: step,
         convoMessages: nextMsgs,
-        activeCurrentWorkout: pendingWorkout
+        activeCurrentWorkout: pendingWorkout,
+        hintText: trimmed
       });
     }
   };
@@ -862,10 +932,10 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
   const isWorkoutStep = step.startsWith('workout_');
   const isChatInputVisible = step === 'interview' || isWorkoutStep;
   const stepSubTargets = SUBTARGETS_BY_STEP[step] || SUBTARGETS_BY_STEP.workout_A;
+  const currentSplitLetter = step === 'workout_B' ? 'B' : step === 'workout_C' ? 'C' : 'A';
 
   const swapCandidates = useMemo(() => {
     if (!swapModalExercise || !isWorkoutStep) return [];
-    const splitLetter = step === 'workout_B' ? 'B' : step === 'workout_C' ? 'C' : 'A';
     const workoutIds = new Set(
       (pendingWorkout?.exercises || []).map((w) => String(w.catalogId || w.id).trim())
     );
@@ -874,7 +944,7 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
     return catalog
       .map((ex) => ({ ex, cls: classifyExercise(ex), equip: detectEquipCategory(ex) }))
       .filter(({ ex, cls, equip }) => {
-        if (cls.workout !== splitLetter) return false;
+        if (cls.workout !== currentSplitLetter) return false;
         if (workoutIds.has(String(ex.id).trim())) return false;
         if (swapTargetFilter !== 'ALL' && cls.subTarget !== swapTargetFilter) return false;
         if (swapEquipFilter !== 'ALL' && equip !== swapEquipFilter) return false;
@@ -894,7 +964,7 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
   }, [
     swapModalExercise,
     isWorkoutStep,
-    step,
+    currentSplitLetter,
     pendingWorkout,
     catalog,
     swapTargetFilter,
@@ -1460,7 +1530,7 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
           <div ref={chatEndRef} />
         </div>
 
-        {/* Atalho para gerar Treino A quando já quiser encerrar a entrevista */}
+        {/* Atalho para gerar Treino A quando quiser encerrar a entrevista */}
         {step === 'interview' && !loading && (
           <div
             style={{
@@ -1491,6 +1561,41 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
             >
               <span>Já respondi tudo — montar Treino A agora</span>
               <ArrowRight style={{ width: '14px', height: '14px' }} />
+            </button>
+          </div>
+        )}
+
+        {/* Botão de tentar novamente caso a geração do treino falhe */}
+        {isWorkoutStep && !pendingWorkout && !loading && (
+          <div
+            style={{
+              padding: '8px 14px',
+              backgroundColor: 'rgba(245, 158, 11, 0.1)',
+              borderTop: '1px solid rgba(245, 158, 11, 0.3)',
+              flexShrink: 0
+            }}
+          >
+            <button
+              type="button"
+              onClick={handleRetryGenerateCurrentWorkout}
+              style={{
+                width: '100%',
+                backgroundColor: '#22c55e',
+                color: '#000000',
+                fontWeight: '900',
+                fontSize: '12px',
+                padding: '10px 12px',
+                borderRadius: '10px',
+                border: 'none',
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '6px'
+              }}
+            >
+              <RefreshCw style={{ width: '14px', height: '14px' }} />
+              <span>Tentar gerar Treino {currentSplitLetter} agora</span>
             </button>
           </div>
         )}
@@ -1539,7 +1644,6 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
           </div>
         )}
 
-        {/* Feedback de erro do microfone */}
         {voiceError && (
           <div
             style={{
@@ -1717,7 +1821,6 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
                 Pedir para a IA escolher outro automaticamente
               </button>
 
-              {/* Abas de subgrupo muscular permitidas neste treino */}
               <div style={{ display: 'flex', gap: '6px', overflowX: 'auto', paddingBottom: '2px' }}>
                 <button
                   type="button"
@@ -1761,7 +1864,6 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
                 })}
               </div>
 
-              {/* Filtro por tipo de equipamento */}
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '6px' }}>
                 {[
                   { id: 'ALL', label: 'Todos' },
@@ -1792,7 +1894,6 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
                 })}
               </div>
 
-              {/* Busca */}
               <div style={{ position: 'relative' }}>
                 <Search
                   style={{
@@ -1824,7 +1925,6 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
                 />
               </div>
 
-              {/* Lista de substitutos */}
               <div
                 style={{
                   overflowY: 'auto',
