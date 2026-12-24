@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Sparkles, Send, CheckCircle2, Wrench, RotateCcw } from 'lucide-react';
+import { Sparkles, Send, CheckCircle2, Wrench, RotateCcw, RefreshCw } from 'lucide-react';
 import { fetchFullExerciseCatalog } from '../data/exerciseCatalog';
 import { saveInitialPlan } from '../services/workoutService';
 
@@ -23,7 +23,8 @@ function cleanText(text) {
   return (text || '').replace(/```json[\s\S]*?```/gi, '').trim();
 }
 
-function buildCompactSample(catalog, step, equipmentPref) {
+function buildCompactSample(catalog, step, equipmentPref, pausedExercises = []) {
+  const pausedIds = new Set(pausedExercises.map((e) => String(e.id)));
   const groupsByStep = {
     workout_A: ['Peito', 'Ombros', 'Braços'],
     workout_B: ['Costas', 'Braços'],
@@ -31,7 +32,9 @@ function buildCompactSample(catalog, step, equipmentPref) {
   };
   const allowedGroups = groupsByStep[step] || ['Peito', 'Costas', 'Pernas'];
 
-  const filtered = catalog.filter((ex) => allowedGroups.includes(ex.muscleGroup));
+  const filtered = catalog.filter(
+    (ex) => allowedGroups.includes(ex.muscleGroup) && !pausedIds.has(String(ex.id))
+  );
   const sorted = [...filtered].sort((a, b) => {
     if (equipmentPref === 'misto') return 0;
     const aMatch = a.equipmentType === equipmentPref ? 0 : 1;
@@ -39,7 +42,6 @@ function buildCompactSample(catalog, step, equipmentPref) {
     return aMatch - bMatch;
   });
 
-  // Garante variedade de cada músculo (ex: Peito, Ombro, Tríceps/Bíceps)
   const result = [];
   const seen = new Set();
   for (const ex of sorted) {
@@ -56,8 +58,9 @@ function buildCompactSample(catalog, step, equipmentPref) {
   return result;
 }
 
-function hydrateWorkout(rawWorkout, catalog) {
+function hydrateWorkout(rawWorkout, catalog, pausedExercises = []) {
   const byId = new Map(catalog.map((ex) => [String(ex.id), ex]));
+  const pausedIds = new Set(pausedExercises.map((e) => String(e.id)));
   const seenIds = new Set();
   const seenNames = new Set();
 
@@ -67,7 +70,6 @@ function hydrateWorkout(rawWorkout, catalog) {
     const uniqueKey = found ? String(found.id) : String(item.id || item.name);
     const nameKey = (found?.name || item.name || '').toLowerCase().trim();
 
-    // Trava anti-duplicação
     if (seenIds.has(uniqueKey) || (nameKey && seenNames.has(nameKey))) return;
     seenIds.add(uniqueKey);
     if (nameKey) seenNames.add(nameKey);
@@ -103,7 +105,7 @@ function hydrateWorkout(rawWorkout, catalog) {
     });
   });
 
-   // Garante no mínimo 6 exercícios diferentes mesmo se a IA repetir algum
+  // Garante no mínimo 6 exercícios diferentes mesmo se a IA repetir algum
   if (exercises.length < 6 && catalog.length > 0) {
     const groupsById = {
       A: ['Peito', 'Ombros', 'Braços'],
@@ -115,6 +117,7 @@ function hydrateWorkout(rawWorkout, catalog) {
     for (const ex of catalog) {
       if (exercises.length >= 6) break;
       if (!allowed.includes(ex.muscleGroup)) continue;
+      if (pausedIds.has(String(ex.id))) continue;
       const nameKey = (ex.name || '').toLowerCase().trim();
       if (seenIds.has(String(ex.id)) || (nameKey && seenNames.has(nameKey))) continue;
 
@@ -134,7 +137,7 @@ function hydrateWorkout(rawWorkout, catalog) {
         currentReps: '12'
       });
     }
-  } 
+  }
 
   return {
     ...rawWorkout,
@@ -159,7 +162,6 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
   const saved = loadDraft();
 
   const [step, setStep] = useState(saved?.step || 'goal');
-  // steps: 'goal' | 'equipment' | 'measures' | 'days' | 'workout_A' | 'workout_B' | 'workout_C'
   const [profile, setProfile] = useState(
     saved?.profile || {
       goal: 'hipertrofia',
@@ -180,6 +182,7 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
   );
   const [savedWorkouts, setSavedWorkouts] = useState(saved?.savedWorkouts || []);
   const [pendingWorkout, setPendingWorkout] = useState(saved?.pendingWorkout || null);
+  const [pausedExercises, setPausedExercises] = useState(saved?.pausedExercises || []);
 
   const [heightInput, setHeightInput] = useState(String(profile.heightCm || 175));
   const [weightInput, setWeightInput] = useState(String(profile.currentWeight || 65));
@@ -197,15 +200,21 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
       .catch((err) => console.warn('Erro ao carregar catálogo:', err));
   }, []);
 
-  // Salva rascunho automaticamente a cada mudança
   useEffect(() => {
     try {
       localStorage.setItem(
         DRAFT_KEY,
-        JSON.stringify({ step, profile, messages, savedWorkouts, pendingWorkout })
+        JSON.stringify({
+          step,
+          profile,
+          messages,
+          savedWorkouts,
+          pendingWorkout,
+          pausedExercises
+        })
       );
     } catch (e) {}
-  }, [step, profile, messages, savedWorkouts, pendingWorkout]);
+  }, [step, profile, messages, savedWorkouts, pendingWorkout, pausedExercises]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -224,25 +233,35 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
     ]);
   };
 
-  const askAiForWorkout = async (targetStep, currentProfile, convoMessages) => {
+  const askAiForWorkout = async (
+    targetStep,
+    currentProfile,
+    convoMessages,
+    activePaused = pausedExercises
+  ) => {
     setLoading(true);
     try {
       const fullCatalog = catalog.length > 0 ? catalog : await fetchFullExerciseCatalog();
       if (catalog.length === 0) setCatalog(fullCatalog);
 
-      const compactSample = buildCompactSample(fullCatalog, targetStep, currentProfile.equipmentPref);
+      const compactSample = buildCompactSample(
+        fullCatalog,
+        targetStep,
+        currentProfile.equipmentPref,
+        activePaused
+      );
 
       const response = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
+        body: JSON.stringify({
           step: targetStep,
           profile: currentProfile,
           messages: convoMessages.slice(-10),
           catalogSample: compactSample,
-          currentWorkout: pendingWorkout
+          currentWorkout: pendingWorkout,
+          pausedExercises: activePaused
         })
-
       });
 
       const data = await response.json();
@@ -250,7 +269,7 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
 
       const rawReply = data.reply || '';
       const rawWorkout = extractWorkoutJson(rawReply);
-      const hydrated = rawWorkout ? hydrateWorkout(rawWorkout, fullCatalog) : null;
+      const hydrated = rawWorkout ? hydrateWorkout(rawWorkout, fullCatalog, activePaused) : null;
 
       if (hydrated) {
         setPendingWorkout(hydrated);
@@ -272,6 +291,27 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleSwapExercise = async (exercise) => {
+    if (loading || !step.startsWith('workout_')) return;
+
+    const exId = String(exercise.catalogId || exercise.id);
+    const alreadyPaused = pausedExercises.some((p) => String(p.id) === exId);
+    const nextPaused = alreadyPaused
+      ? pausedExercises
+      : [...pausedExercises, { id: exId, name: exercise.name }];
+
+    setPausedExercises(nextPaused);
+
+    const userMsg = {
+      role: 'user',
+      text: `Quero trocar o exercício "${exercise.name}" por outro diferente do catálogo.`
+    };
+    const nextMsgs = [...messages, userMsg];
+    setMessages(nextMsgs);
+
+    await askAiForWorkout(step, profile, nextMsgs, nextPaused);
   };
 
   const handleSelectGoal = (goalId, label) => {
@@ -341,7 +381,7 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
 
     await askAiForWorkout('workout_A', nextProfile, [
       ...nextMsgs,
-      { role: 'user', text: 'Pode me sugerir o Treino A (Peito, Ombro e Tríceps) com aparelhos do catálogo?' }
+      { role: 'user', text: 'Pode me sugerir o Treino A (Peito, Ombro e Tríceps) com no mínimo 6 aparelhos diferentes do catálogo?' }
     ]);
   };
 
@@ -356,7 +396,7 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
     setPendingWorkout(null);
 
     if (step === 'workout_A') {
-      const userMsg = { role: 'user', text: 'Aprovado o Treino A! Pode montar o Treino B.' };
+      const userMsg = { role: 'user', text: 'Aprovado o Treino A! Pode montar o Treino B com no mínimo 6 exercícios diferentes.' };
       const nextMsgs = [...messages, userMsg];
       setMessages(nextMsgs);
       setStep('workout_B');
@@ -365,7 +405,7 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
     }
 
     if (step === 'workout_B') {
-      const userMsg = { role: 'user', text: 'Aprovado o Treino B! Agora monta o Treino C com cardio.' };
+      const userMsg = { role: 'user', text: 'Aprovado o Treino B! Agora monta o Treino C com no mínimo 6 exercícios diferentes e cardio.' };
       const nextMsgs = [...messages, userMsg];
       setMessages(nextMsgs);
       setStep('workout_C');
@@ -373,7 +413,6 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
       return;
     }
 
-    // Final: Treino C aprovado -> salva no Supabase
     setSaving(true);
     try {
       const savedData = await saveInitialPlan(user.uid, profile, updatedWorkouts);
@@ -447,7 +486,7 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
           {messages.map((m, idx) => {
             const isUser = m.role === 'user';
             return (
-              <div key={idx} style={{ display: 'flex', flexDirection: 'column', gap: '8px', alignSelf: isUser ? 'flex-end' : 'flex-start', maxWidth: '92%' }}>
+              <div key={idx} style={{ display: 'flex', flexDirection: 'column', gap: '8px', alignSelf: isUser ? 'flex-end' : 'flex-start', maxWidth: '94%' }}>
                 <div
                   style={{
                     backgroundColor: isUser ? '#22c55e' : '#141d26',
@@ -462,7 +501,7 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
                   {m.text}
                 </div>
 
-                {/* Cards com GIF do aparelho */}
+                {/* Cards com GIF do aparelho + botão Trocar */}
                 {m.workoutPreview && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                     {m.workoutPreview.cardio && (
@@ -492,7 +531,7 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
                         ) : (
                           <div style={{ width: '56px', height: '56px', borderRadius: '8px', backgroundColor: '#0b1118', flexShrink: 0 }} />
                         )}
-                        <div style={{ minWidth: 0 }}>
+                        <div style={{ flex: 1, minWidth: 0 }}>
                           <div style={{ fontSize: '12px', fontWeight: '800', color: '#ffffff', lineHeight: '1.2' }}>
                             {ex.name}
                           </div>
@@ -500,6 +539,31 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
                             {ex.equipmentLabel} • {ex.plannedSets}x{ex.currentReps}
                           </div>
                         </div>
+                        {isWorkoutStep && (
+                          <button
+                            type="button"
+                            disabled={loading}
+                            onClick={() => handleSwapExercise(ex)}
+                            title="Trocar este exercício"
+                            style={{
+                              backgroundColor: '#0b1118',
+                              border: '1px solid #222f3e',
+                              color: '#9ca3af',
+                              borderRadius: '8px',
+                              padding: '6px 8px',
+                              fontSize: '10px',
+                              fontWeight: 'bold',
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '4px',
+                              cursor: 'pointer',
+                              flexShrink: 0
+                            }}
+                          >
+                            <RefreshCw style={{ width: '11px', height: '11px' }} />
+                            Trocar
+                          </button>
+                        )}
                       </div>
                     ))}
                   </div>
@@ -514,7 +578,6 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
             </div>
           )}
 
-          {/* Botões rápidos por passo */}
           {step === 'goal' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '4px' }}>
               {[
@@ -616,7 +679,7 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
           </div>
         )}
 
-        {/* Campo de texto para pedir troca de aparelho */}
+        {/* Campo de texto */}
         {isWorkoutStep && (
           <form onSubmit={handleSendText} style={{ padding: '10px 14px', borderTop: '1px solid #141d26', display: 'flex', gap: '8px', backgroundColor: '#0f1721' }}>
             <input

@@ -14,7 +14,8 @@ export default async function handler(req, res) {
       profile = {},
       step = 'workout_A',
       catalogSample = [],
-      currentWorkout = null
+      currentWorkout = null,
+      pausedExercises = []
     } = req.body || {};
 
     const catalogText = catalogSample
@@ -47,6 +48,11 @@ export default async function handler(req, res) {
         )
       : 'Nenhum treino gerado ainda para este passo.';
 
+    const pausedText =
+      pausedExercises.length > 0
+        ? pausedExercises.map((e) => `- ${e.name} (ID: ${e.id})`).join('\n')
+        : 'Nenhum ainda.';
+
     const systemInstruction = `Você é o Coach FitFLOW, um personal trainer brasileiro acolhedor, humano, calmo e muito atento.
 
 PERSONALIDADE:
@@ -64,14 +70,20 @@ Dados do aluno:
 TREINO ATUAL NA TELA DO ALUNO:
 ${currentWorkoutText}
 
+EXERCÍCIOS QUE O ALUNO JÁ RECUSOU ANTERIORMENTE (EM PAUSA):
+${pausedText}
+
 Catálogo real de exercícios disponíveis (use APENAS esses IDs no JSON):
 ${catalogText}
 
 REGRAS OBRIGATÓRIAS:
-1. PROIBIDO DUPLICAR: Nunca coloque dois exercícios com o mesmo "id" ou mesmo "name" na mesma lista. Se precisar de mais um exercício de tríceps, escolha OUTRO id diferente do catálogo (ex.: polia/cabo/máquina diferente).
-2. Quando o aluno pedir para TROCAR, ADICIONAR ou REMOVER exercício, faça a alteração IMEDIATAMENTE e devolva o bloco \`\`\`json ... \`\`\` COMPLETO com a lista atualizada.
-3. Se o aluno estiver apenas tirando uma dúvida ou conversando sobre experiência na academia, responda de forma acolhedora e natural em texto (sem reenviar JSON à toa).
-4. Cada treino (A, B e C) deve ter NO MÍNIMO 6 exercícios distintos (entre 6 e 7 exercícios, todos com IDs diferentes). Nunca envie menos de 6 exercícios na lista.
+1. PROIBIDO DUPLICAR: Nunca coloque dois exercícios com o mesmo "id" ou mesmo "name" na mesma lista.
+2. EXERCÍCIOS EM PAUSA:
+   - Quando o aluno ACABAR de recusar ou pedir para trocar um exercício na lista atual, NÃO coloque ele de volta na mesma resposta. Escolha outro exercício diferente do catálogo.
+   - Se em uma nova ficha ou mais para frente você achar que um exercício em pausa faz sentido para a evolução dele, NÃO coloque direto nos cards sem avisar: pergunte antes no texto: "Olha, esse exercício você preferiu evitar antes. Hoje você já se sente mais apto a fazer ele? Podemos incluí-lo na lista?"
+3. Cada treino (A, B e C) deve ter NO MÍNIMO 6 exercícios distintos (entre 6 e 7 exercícios, todos com IDs diferentes). Nunca envie menos de 6 exercícios na lista.
+4. Quando o aluno pedir para TROCAR, ADICIONAR ou REMOVER exercício, faça a alteração IMEDIATAMENTE e devolva o bloco \`\`\`json ... \`\`\` COMPLETO com a lista atualizada.
+5. Se o aluno estiver apenas tirando uma dúvida ou conversando sobre experiência na academia, responda de forma acolhedora e natural em texto (sem reenviar JSON à toa).
 
 FORMATO DO JSON (quando criar ou alterar o treino):
 \`\`\`json
