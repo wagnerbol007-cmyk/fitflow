@@ -71,7 +71,7 @@ REGRAS OBRIGATÓRIAS:
 1. PROIBIDO DUPLICAR: Nunca coloque dois exercícios com o mesmo "id" ou mesmo "name" na mesma lista. Se precisar de mais um exercício de tríceps, escolha OUTRO id diferente do catálogo (ex.: polia/cabo/máquina diferente).
 2. Quando o aluno pedir para TROCAR, ADICIONAR ou REMOVER exercício, faça a alteração IMEDIATAMENTE e devolva o bloco \`\`\`json ... \`\`\` COMPLETO com a lista atualizada.
 3. Se o aluno estiver apenas tirando uma dúvida ou conversando sobre experiência na academia, responda de forma acolhedora e natural em texto (sem reenviar JSON à toa).
-4. Se for a primeira sugestão deste passo, envie o bloco \`\`\`json ... \`\`\` com 5 exercícios distintos do catálogo.
+4. Cada treino (A, B e C) deve ter NO MÍNIMO 6 exercícios distintos (entre 6 e 7 exercícios, todos com IDs diferentes). Nunca envie menos de 6 exercícios na lista.
 
 FORMATO DO JSON (quando criar ou alterar o treino):
 \`\`\`json

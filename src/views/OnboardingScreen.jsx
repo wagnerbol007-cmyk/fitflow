@@ -103,6 +103,39 @@ function hydrateWorkout(rawWorkout, catalog) {
     });
   });
 
+   // Garante no mínimo 6 exercícios diferentes mesmo se a IA repetir algum
+  if (exercises.length < 6 && catalog.length > 0) {
+    const groupsById = {
+      A: ['Peito', 'Ombros', 'Braços'],
+      B: ['Costas', 'Braços'],
+      C: ['Pernas', 'Core']
+    };
+    const allowed = groupsById[rawWorkout.id] || ['Peito', 'Costas', 'Pernas'];
+
+    for (const ex of catalog) {
+      if (exercises.length >= 6) break;
+      if (!allowed.includes(ex.muscleGroup)) continue;
+      const nameKey = (ex.name || '').toLowerCase().trim();
+      if (seenIds.has(String(ex.id)) || (nameKey && seenNames.has(nameKey))) continue;
+
+      seenIds.add(String(ex.id));
+      if (nameKey) seenNames.add(nameKey);
+      exercises.push({
+        id: `${ex.id}-${exercises.length}`,
+        catalogId: ex.id,
+        name: ex.name,
+        target: ex.target,
+        equipmentLabel: ex.equipmentLabel,
+        gifUrl: ex.gifUrl,
+        images: ex.images,
+        plannedSets: 3,
+        historicalRecord: 20,
+        currentWeight: '20',
+        currentReps: '12'
+      });
+    }
+  } 
+
   return {
     ...rawWorkout,
     exercises
