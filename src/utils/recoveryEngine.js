@@ -82,8 +82,9 @@ export function evaluateWorkoutCircleStatus(workout, workouts = [], completedSes
     const hoursRemaining = Math.max(0, Math.ceil(requiredHours - hoursElapsed));
     const recoveryPercent = Math.min(100, Math.round((hoursElapsed / requiredHours) * 100));
 
-    // 1. Acabou de ser feito ou menos de metade do descanso cumprido -> Vermelho (Descanse!)
-    if ((wasJustTrained && hoursElapsed < requiredHours) || (hoursElapsed < requiredHours * 0.5 && hoursRemaining > 0)) {
+// 1. Menos de metade do descanso cumprido -> Vermelho (Descanse!)
+if (hoursElapsed < requiredHours * 0.5 && hoursRemaining > 0) {
+
       if (hoursRemaining >= worstState.hoursRemaining) {
         worstState = {
           level: 'red',

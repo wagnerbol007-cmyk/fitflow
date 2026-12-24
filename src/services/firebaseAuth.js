@@ -1,67 +1,80 @@
-import { initializeApp } from 'firebase/app';
-import { 
-  getAuth, 
-  GoogleAuthProvider, 
-  OAuthProvider, 
-  signInWithPopup, 
-  signInWithEmailAndPassword, 
-  createUserWithEmailAndPassword, 
-  signOut, 
-  onAuthStateChanged,
-  updateProfile
-} from 'firebase/auth';
-import { getFirestore } from 'firebase/firestore';
+import { supabase } from './supabaseClient';
 
-// Substitua pelos dados do seu projeto no Console do Firebase
-const firebaseConfig = {
-  apiKey: "AIzaSyBZlMfzBjGO4znlcoLcefa9kYg7MGWN41Q",
-  authDomain: "fitflow-9f38b.firebaseapp.com",
-  projectId: "fitflow-9f38b",
-  storageBucket: "fitflow-9f38b.firebasestorage.app",
-  messagingSenderId: "703975034950",
-  appId: "1:703975034950:web:a3aed424d6f75b23d23a47",
-  measurementId: "G-XCHRKE47BN"
-};
+// Converte o usuário do Supabase para o mesmo formato que o FitFLOW já espera
+function mapSupabaseUser(sessionUser) {
+  if (!sessionUser) return null;
+  return {
+    uid: sessionUser.id,
+    email: sessionUser.email,
+    displayName:
+      sessionUser.user_metadata?.full_name ||
+      sessionUser.user_metadata?.name ||
+      sessionUser.email?.split('@')[0] ||
+      'Atleta FitFLOW',
+    photoURL: sessionUser.user_metadata?.avatar_url || null
+  };
+}
 
-const app = initializeApp(firebaseConfig);
-export const auth = getAuth(app);
-export const db = getFirestore(app);
+export function subscribeToAuthChanges(callback) {
+  supabase.auth.getSession().then(({ data }) => {
+    callback(mapSupabaseUser(data?.session?.user || null));
+  });
 
-// Provedores Sociais
-const googleProvider = new GoogleAuthProvider();
-const appleProvider = new OAuthProvider('apple.com');
+  const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
+    callback(mapSupabaseUser(session?.user || null));
+  });
 
-// 1. Login com Google
-export const loginWithGoogle = async () => {
-  const result = await signInWithPopup(auth, googleProvider);
-  return result.user;
-};
+  return () => {
+    listener?.subscription?.unsubscribe();
+  };
+}
 
-// 2. Login com Apple (pronto para quando ativar no Apple Developer)
-export const loginWithApple = async () => {
-  const result = await signInWithPopup(auth, appleProvider);
-  return result.user;
-};
+export async function loginWithGoogle() {
+  const { data, error } = await supabase.auth.signInWithOAuth({
+    provider: 'google',
+    options: {
+      redirectTo: window.location.origin
+    }
+  });
+  if (error) throw error;
+  return data;
+}
 
-// 3. Login com E-mail e Senha
-export const loginWithEmail = async (email, password) => {
-  const result = await signInWithEmailAndPassword(auth, email, password);
-  return result.user;
-};
+export async function loginWithApple() {
+  const { data, error } = await supabase.auth.signInWithOAuth({
+    provider: 'apple',
+    options: {
+      redirectTo: window.location.origin
+    }
+  });
+  if (error) throw error;
+  return data;
+}
 
-// 4. Cadastro com E-mail, Senha e Nome
-export const registerWithEmail = async (name, email, password) => {
-  const result = await createUserWithEmailAndPassword(auth, email, password);
-  if (name) {
-    await updateProfile(result.user, { displayName: name });
-  }
-  return result.user;
-};
+export async function loginWithEmail(email, password) {
+  const { data, error } = await supabase.auth.signInWithPassword({
+    email,
+    password
+  });
+  if (error) throw error;
+  return mapSupabaseUser(data.user);
+}
 
-// 5. Sair da Conta
-export const logoutUser = () => signOut(auth);
+export async function registerWithEmail(email, password, name = '') {
+  const { data, error } = await supabase.auth.signUp({
+    email,
+    password,
+    options: {
+      data: {
+        full_name: name || email.split('@')[0]
+      }
+    }
+  });
+  if (error) throw error;
+  return mapSupabaseUser(data.user);
+}
 
-// 6. Observador de Sessão (mantém o usuário logado ao dar F5)
-export const subscribeToAuthChanges = (callback) => {
-  return onAuthStateChanged(auth, callback);
-};
+export async function logoutUser() {
+  const { error } = await supabase.auth.signOut();
+  if (error) throw error;
+}

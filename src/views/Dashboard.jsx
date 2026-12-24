@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { Dumbbell, RefreshCw, Play, Calendar, Flame, Target, Zap, AlertTriangle, Check, CheckCircle2, TrendingUp } from 'lucide-react';
 import { evaluateWorkoutCircleStatus } from '../utils/recoveryEngine';
 import { evaluateWorkoutIntelligence, saveLocalIntelligenceDecision } from '../intelligence/progressionEngine';
 import { syncUserIntelligenceDecisions } from '../services/workoutService';
+import { getCoachMessage } from '../utils/coachMessages';
 
 function getLocalDayKey(dateInput) {
   const d = new Date(dateInput);
@@ -43,6 +44,11 @@ export default function Dashboard({
       )
     : { topSuggestion: null, activeChallenges: [] };
   const topProgression = intelligenceReport.topSuggestion;
+
+  const coachPhrase = useMemo(
+    () => getCoachMessage(activeWorkout, circleStatus),
+    [activeWorkout?.id, circleStatus?.level]
+  );
 
   const handleAcceptSuggestion = async () => {
     if (!topProgression || !activeWorkout || !user?.uid) return;
@@ -552,13 +558,29 @@ export default function Dashboard({
         </div>
       </div>
 
-      {/* Card Motivacional Inferior */}
-      <div style={{ backgroundColor: '#111a18', border: '1px solid rgba(34, 197, 94, 0.25)', borderRadius: '14px', padding: '12px 14px', display: 'flex', alignItems: 'center', gap: '10px' }}>
+      {/* Card Motivacional Inferior (Futuro gatilho do Chat IA) */}
+      <div
+        onClick={() => {
+          console.log('Futuro chat IA - treino atual:', activeWorkout?.id);
+        }}
+        role="button"
+        tabIndex={0}
+        style={{
+          backgroundColor: '#111a18',
+          border: '1px solid rgba(34, 197, 94, 0.25)',
+          borderRadius: '14px',
+          padding: '12px 14px',
+          display: 'flex',
+          alignItems: 'center',
+          gap: '10px',
+          cursor: 'pointer'
+        }}
+      >
         <Zap style={{ width: '16px', height: '16px', color: '#22c55e', flexShrink: 0 }} />
         <p style={{ fontSize: '11px', fontStyle: 'italic', color: '#d1d5db', margin: 0, lineHeight: '1.4' }}>
           {alreadyTrainedToday
-            ? `"Treino de hoje (${todaySession.workoutName}) finalizado! Amanhã o próximo treino já estará pronto para você."`
-            : '"Bora bater os recordes de hoje! Cada série concluída salva automaticamente na sua conta."'}
+            ? `"Treino de hoje (${todaySession.workoutName}) finalizado! Descansa que amanhã tem mais."`
+            : `"${coachPhrase}"`}
         </p>
       </div>
 

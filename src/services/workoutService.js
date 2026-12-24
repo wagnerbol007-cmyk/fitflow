@@ -1,20 +1,42 @@
-import { doc, getDoc, setDoc, updateDoc } from 'firebase/firestore';
-import { db } from './firebaseAuth';
+import { supabase } from './supabaseClient';
 import { fetchFullExerciseCatalog } from '../data/exerciseCatalog';
 
-// Busca os dados completos do usuário e garante compatibilidade com perfis antigos (sem weightHistory)
+// Converte a linha do PostgreSQL (snake_case) para o formato do FitFLOW (camelCase)
+function fromDbRow(row) {
+  if (!row) return null;
+  return {
+    profile: row.profile || {},
+    weightHistory: Array.isArray(row.weight_history) ? row.weight_history : [],
+    workouts: Array.isArray(row.workouts) ? row.workouts : [],
+    completedSessions: Array.isArray(row.completed_sessions) ? row.completed_sessions : [],
+    intelligenceDecisions: row.intelligence_decisions || {},
+    updatedAt: row.updated_at || new Date().toISOString()
+  };
+}
+
+// Busca os dados completos do usuário no Supabase
 export const getUserFitnessData = async (uid) => {
-  const userRef = doc(db, 'users', uid);
-  const snap = await getDoc(userRef);
-  if (!snap.exists()) return null;
+  if (!uid) return null;
 
-  const data = snap.data();
+  const { data, error } = await supabase
+    .from('user_fitness_data')
+    .select('*')
+    .eq('user_id', uid)
+    .maybeSingle();
 
-  // Migração retroativa segura: se o usuário já tinha perfil mas ainda não tinha weightHistory, inicializa com o peso cadastrado
-  if (data.profile && (!Array.isArray(data.weightHistory) || data.weightHistory.length === 0)) {
-    const initialWeight = parseFloat(data.profile.currentWeight);
+  if (error) {
+    console.error('Erro ao buscar dados do Supabase:', error);
+    throw error;
+  }
+
+  if (!data) return null;
+  const formatted = fromDbRow(data);
+
+  // Garante weightHistory inicial para perfis antigos
+  if (formatted.profile && formatted.weightHistory.length === 0) {
+    const initialWeight = parseFloat(formatted.profile.currentWeight);
     if (!isNaN(initialWeight) && initialWeight > 0) {
-      const fallbackDate = data.updatedAt || new Date().toISOString();
+      const fallbackDate = formatted.updatedAt || new Date().toISOString();
       const seededHistory = [
         {
           id: `seed-${new Date(fallbackDate).getTime()}`,
@@ -22,26 +44,29 @@ export const getUserFitnessData = async (uid) => {
           date: fallbackDate
         }
       ];
-      await updateDoc(userRef, { weightHistory: seededHistory });
-      return { ...data, weightHistory: seededHistory };
+      await supabase
+        .from('user_fitness_data')
+        .update({ weight_history: seededHistory })
+        .eq('user_id', uid);
+      return { ...formatted, weightHistory: seededHistory };
     }
   }
 
-  return data;
+  return formatted;
 };
 
 // Salva o perfil inicial, a primeira grade de treinos e o primeiro registro de peso datado
 export const saveInitialPlan = async (uid, profileData, workouts) => {
-  const userRef = doc(db, 'users', uid);
   const nowIso = new Date().toISOString();
   const initialWeight = parseFloat(profileData.currentWeight) || 65;
 
-  const payload = {
+  const dbPayload = {
+    user_id: uid,
     profile: {
       ...profileData,
       initialWeight
     },
-    weightHistory: [
+    weight_history: [
       {
         id: Date.now(),
         weight: initialWeight,
@@ -49,21 +74,24 @@ export const saveInitialPlan = async (uid, profileData, workouts) => {
       }
     ],
     workouts,
-    completedSessions: [],
-    updatedAt: nowIso
+    completed_sessions: [],
+    intelligence_decisions: {},
+    updated_at: nowIso
   };
 
-  await setDoc(userRef, payload);
-  return payload;
+  const { error } = await supabase
+    .from('user_fitness_data')
+    .upsert(dbPayload, { onConflict: 'user_id' });
+
+  if (error) throw error;
+  return fromDbRow(dbPayload);
 };
 
-// Registra uma nova atualização semanal de peso corporal sem apagar o histórico e sem alterar a meta
+// Registra uma nova atualização semanal de peso corporal
 export const logUserBodyWeight = async (uid, newWeightValue) => {
-  const userRef = doc(db, 'users', uid);
-  const snap = await getDoc(userRef);
-  if (!snap.exists()) return null;
+  const currentData = await getUserFitnessData(uid);
+  if (!currentData) return null;
 
-  const currentData = snap.data();
   const parsedWeight = parseFloat(newWeightValue);
   if (isNaN(parsedWeight) || parsedWeight <= 20 || parsedWeight > 350) {
     throw new Error('Peso inválido.');
@@ -72,7 +100,6 @@ export const logUserBodyWeight = async (uid, newWeightValue) => {
   const nowIso = new Date().toISOString();
   const existingHistory = Array.isArray(currentData.weightHistory) ? currentData.weightHistory : [];
 
-  // Recalcula IMC e status mantendo intacta a meta (targetWeight) definida pelo usuário
   const heightM = (parseFloat(currentData.profile?.heightCm) || 175) / 100;
   const bmi = heightM > 0.5 ? parseFloat((parsedWeight / (heightM * heightM)).toFixed(1)) : null;
   let bodyStatusLabel = currentData.profile?.bodyStatusLabel || 'Ideal';
@@ -98,11 +125,16 @@ export const logUserBodyWeight = async (uid, newWeightValue) => {
     bodyStatusLabel
   };
 
-  await updateDoc(userRef, {
-    profile: updatedProfile,
-    weightHistory: updatedHistory,
-    updatedAt: nowIso
-  });
+  const { error } = await supabase
+    .from('user_fitness_data')
+    .update({
+      profile: updatedProfile,
+      weight_history: updatedHistory,
+      updated_at: nowIso
+    })
+    .eq('user_id', uid);
+
+  if (error) throw error;
 
   return {
     ...currentData,
@@ -112,14 +144,10 @@ export const logUserBodyWeight = async (uid, newWeightValue) => {
   };
 };
 
-// Atualiza as fichas de treino e grava nova sessão concluída (evitando duplicação por ID)
+// Atualiza as fichas de treino e grava nova sessão concluída (sem duplicar por ID)
 export const updateUserWorkouts = async (uid, workouts, newSessionLog = null) => {
-  const userRef = doc(db, 'users', uid);
-  const snap = await getDoc(userRef);
-  if (!snap.exists()) return;
-
-  const currentData = snap.data();
-  const existingSessions = currentData.completedSessions || [];
+  const currentData = await getUserFitnessData(uid);
+  const existingSessions = currentData?.completedSessions || [];
 
   let updatedSessions = existingSessions;
   if (newSessionLog) {
@@ -127,12 +155,37 @@ export const updateUserWorkouts = async (uid, workouts, newSessionLog = null) =>
     updatedSessions = alreadyExists ? existingSessions : [...existingSessions, newSessionLog];
   }
 
-  await updateDoc(userRef, {
-    workouts,
-    completedSessions: updatedSessions,
-    updatedAt: new Date().toISOString()
-  });
+  const { error } = await supabase
+    .from('user_fitness_data')
+    .update({
+      workouts,
+      completed_sessions: updatedSessions,
+      updated_at: new Date().toISOString()
+    })
+    .eq('user_id', uid);
+
+  if (error) throw error;
 };
+
+// Sincroniza decisões do FitFlow Intelligence entre dispositivos
+export async function syncUserIntelligenceDecisions(uid, decisionsMap) {
+  if (!uid || !decisionsMap) return;
+  try {
+    const { error } = await supabase
+      .from('user_fitness_data')
+      .update({
+        intelligence_decisions: decisionsMap,
+        updated_at: new Date().toISOString()
+      })
+      .eq('user_id', uid);
+
+    if (error) {
+      console.warn('Decisão salva localmente; sincronização Supabase pendente:', error);
+    }
+  } catch (err) {
+    console.warn('Decisão salva localmente; sincronização Supabase pendente:', err);
+  }
+}
 
 // ==========================================
 // GERADOR INTELIGENTE DE FICHAS (ROTAÇÃO ABC FLUIDA)
@@ -228,20 +281,3 @@ export const generateSmartWorkouts = async ({ goal, equipmentPref = 'misto', cur
     }
   ];
 };
-
-export async function syncUserIntelligenceDecisions(uid, decisionsMap) {
-  if (!uid || !decisionsMap) return;
-  try {
-    const userRef = doc(db, 'users', uid);
-    await setDoc(
-      userRef,
-      {
-        intelligenceDecisions: decisionsMap,
-        updatedAt: new Date().toISOString()
-      },
-      { merge: true }
-    );
-  } catch (err) {
-    console.warn('Decisão salva localmente; sincronização Firestore pendente:', err);
-  }
-}
