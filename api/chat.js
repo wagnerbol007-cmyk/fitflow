@@ -133,7 +133,7 @@ function formatGroqError(status, message) {
   return msg || 'Erro ao chamar a API do Groq.';
 }
 
-async function callGroq(apiKey, messages, { temperature = 0.35, maxTokens = 1800 } = {}) {
+async function callGroq(apiKey, messages, { temperature = 0.35, maxTokens = 1400 } = {}) {
   const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
     method: 'POST',
     headers: {
@@ -174,7 +174,7 @@ export default async function handler(req, res) {
 
   try {
     const {
-      mode = 'generate_workout', // 'interview' | 'generate_workout' | 'edit_workout'
+      mode = 'generate_workout',
       messages = [],
       profile = {},
       step = 'workout_A',
@@ -195,9 +195,6 @@ export default async function handler(req, res) {
 
     const profileLine = `Aluno: obj=${profile.goal || 'hipertrofia'} | equip=${profile.equipmentPref || 'misto'} | ${profile.heightCm || 175}cm ${profile.currentWeight || 65}kg->${profile.targetWeight || 80}kg | freq=${profile.daysPerWeek || 3}x/sem`;
 
-    // =========================================================================
-    // MODO 1: ENTREVISTA RÁPIDA (baixo consumo de tokens)
-    // =========================================================================
     if (mode === 'interview') {
       const systemInstruction = `Você é o Coach FitFLOW, personal trainer brasileiro humano e direto (estilo WhatsApp).
 ${profileLine}
@@ -275,9 +272,6 @@ Regras:
       });
     }
 
-    // =========================================================================
-    // MODOS 2 E 3: GERAR OU EDITAR TREINO (compacto para caber em 8.000 TPM)
-    // =========================================================================
     if (!Array.isArray(catalogSample) || catalogSample.length === 0) {
       return res.status(400).json({
         error: 'O catálogo de exercícios chegou vazio no servidor. Recarregue a página.'
@@ -323,7 +317,7 @@ Regras:
             .join(' | ')
         : 'Nenhum.';
 
-      const modeBlock =
+    const modeBlock =
       mode === 'edit_workout'
         ? `MODO EDITAR ${stepLabel}:
 - TROCAR: mantenha os outros IDs iguais e na mesma ordem; troque só o pedido.
@@ -399,7 +393,7 @@ Regras:
     });
     let parsed = extractJsonObject(raw.content);
     let validation = parsed
-        const modeBlock =? validateWorkout(parsed.workout, allowedIdSet, mode, currentWorkoutExercises.length)
+      ? validateWorkout(parsed.workout, allowedIdSet, mode, currentWorkoutExercises.length)
       : {
           ok: false,
           reason:
@@ -410,7 +404,6 @@ Regras:
           validExercises: []
         };
 
-    // Tentativa 2 apenas para corrigir JSON/ID inválido (não repete em caso de 429/413)
     if (!validation.ok) {
       console.warn('Tentativa 1 inválida no Groq:', validation.reason);
       try {
@@ -424,7 +417,7 @@ Regras:
               content: `ERRO: ${validation.reason} Reenvie APENAS JSON válido usando IDs exatos do catálogo.`
             }
           ],
-          { temperature: 0.2, maxTokens: 1800 }
+          { temperature: 0.2, maxTokens: 1400 }
         );
         const retryParsed = extractJsonObject(retryRaw.content);
         const retryValidation = retryParsed
