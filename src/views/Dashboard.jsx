@@ -514,7 +514,7 @@ export default function Dashboard({
               <span style={{ width: '7px', height: '7px', borderRadius: '50%', backgroundColor: '#22c55e' }} /> Livre
             </span>
             <span style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-              <span style={{ width: '7px', height: '7px', borderRadius: '50%', backgroundColor: '#f97316' }} /> Metade
+              <span style={{ width: '7px', height: '7px', borderRadius: '50%', backgroundColor: '#f97316' }} /> Recuperando
             </span>
             <span style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
               <span style={{ width: '7px', height: '7px', borderRadius: '50%', backgroundColor: '#ef4444' }} /> Descanso
