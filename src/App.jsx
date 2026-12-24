@@ -192,6 +192,32 @@ export default function App() {
     }
   };
 
+  const handleAcceptProgressionChallenge = async (workoutId, exerciseId, suggestion) => {
+    if (!user || !fitnessData || !suggestion) return;
+
+    const updatedWorkouts = fitnessData.workouts.map((w) => {
+      if (w.id !== workoutId) return w;
+      return {
+        ...w,
+        exercises: (w.exercises || []).map((ex) => {
+          if (ex.id !== exerciseId) return ex;
+          return {
+            ...ex,
+            currentWeight: String(suggestion.proposedWeight),
+            currentReps: String(suggestion.proposedReps),
+            plannedSets: Number(suggestion.proposedSets) || ex.plannedSets
+          };
+        })
+      };
+    });
+
+    await updateUserWorkouts(user.uid, updatedWorkouts);
+    setFitnessData((prev) => ({
+      ...prev,
+      workouts: updatedWorkouts
+    }));
+  };
+
   const handleFinishAndClearSession = (sessionLog) => {
     localStorage.removeItem(ACTIVE_SESSION_STORAGE_KEY);
     setIsWorkoutExpanded(false);
@@ -432,8 +458,11 @@ export default function App() {
           <ActiveWorkout
             key={`${runningWorkoutObj.id}-${workoutStartTime}`}
             workout={runningWorkoutObj}
+            userId={user.uid}
             userWeightKg={fitnessData.profile?.currentWeight || 65}
             elapsedSeconds={elapsedSeconds}
+            completedSessions={fitnessData.completedSessions || []}
+            remoteDecisions={fitnessData.intelligenceDecisions || {}}
             onMinimize={() => setIsWorkoutExpanded(false)}
             onSaveProgress={handleSaveWorkoutProgress}
             onFinish={handleFinishAndClearSession}
@@ -525,6 +554,7 @@ export default function App() {
               onSelectWorkout={setSelectedWorkoutIndex}
               onStartWorkout={handleStartWorkout}
               onResetPlan={() => setForceOnboarding(true)}
+              onAcceptChallenge={handleAcceptProgressionChallenge}
             />
           </>
         )}

@@ -1,5 +1,10 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { ChevronDown, Check, Plus, Minus, Trophy, Clock, Play, Pause, RotateCcw, X, Info, Bell } from 'lucide-react';
+import { ChevronDown, Check, Plus, Minus, Trophy, Clock, Play, Pause, RotateCcw, X, Info, Bell, AlertCircle } from 'lucide-react';
+import {
+  loadIntelligenceDecisions,
+  getExerciseExecutionHistory,
+  resolveActiveChallengeForExercise
+} from '../intelligence/progressionEngine';
 
 function formatDuration(totalSeconds) {
   const hrs = Math.floor(totalSeconds / 3600);
@@ -70,8 +75,11 @@ async function triggerSystemRestNotification(workoutName) {
 
 export default function ActiveWorkout({
   workout,
+  userId = null,
   userWeightKg = 65,
   elapsedSeconds = 0,
+  completedSessions = [],
+  remoteDecisions = {},
   onMinimize,
   onSaveProgress,
   onFinish
@@ -97,7 +105,6 @@ export default function ActiveWorkout({
     }));
   });
 
-  // Salva automaticamente cada série marcada ou carga alterada no aparelho
   useEffect(() => {
     try {
       localStorage.setItem(storageKey, JSON.stringify(exercises));
@@ -105,13 +112,13 @@ export default function ActiveWorkout({
   }, [exercises, storageKey]);
 
   const [expandedGifExercise, setExpandedGifExercise] = useState(null);
-
   const [restSeconds, setRestSeconds] = useState(60);
   const [restEndTime, setRestEndTime] = useState(null);
   const [notifPermission, setNotifPermission] = useState(
     typeof Notification !== 'undefined' ? Notification.permission : 'default'
   );
   const [saving, setSaving] = useState(false);
+  const [discomfortMap, setDiscomfortMap] = useState({});
   const notifiedRef = useRef(false);
 
   const isResting = restEndTime !== null;
@@ -204,6 +211,13 @@ export default function ActiveWorkout({
     );
   };
 
+  const toggleDiscomfort = (exId) => {
+    setDiscomfortMap((prev) => ({
+      ...prev,
+      [exId]: !prev[exId]
+    }));
+  };
+
   const handleFinishSession = async () => {
     setSaving(true);
     try {
@@ -243,15 +257,16 @@ export default function ActiveWorkout({
         estimatedCalories,
         totalSetsCompleted,
         exercisesSummary: exercises.map((ex) => ({
+          exerciseId: ex.id,
           name: ex.name,
           setsDone: ex.completedSets,
           plannedSets: ex.plannedSets,
           weight: parseFloat(ex.currentWeight) || 0,
-          reps: ex.currentReps
+          reps: ex.currentReps,
+          hasDiscomfort: Boolean(discomfortMap[ex.id])
         }))
       };
 
-      // Limpa o rascunho temporário deste treino antes de finalizar
       localStorage.removeItem(storageKey);
 
       await onSaveProgress(updatedExercises, sessionLog);
@@ -266,6 +281,7 @@ export default function ActiveWorkout({
 
   const totalSetsPlanned = exercises.reduce((acc, e) => acc + e.plannedSets, 0);
   const totalSetsDone = exercises.reduce((acc, e) => acc + e.completedSets, 0);
+  const decisionsMap = loadIntelligenceDecisions(userId, remoteDecisions);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', minHeight: '100vh', backgroundColor: '#0b1118', paddingBottom: '90px' }}>
@@ -305,7 +321,7 @@ export default function ActiveWorkout({
         </div>
       )}
 
-      {/* Cabeçalho Fixo com Cronômetro de Duração e Botão Minimizar */}
+      {/* Cabeçalho Fixo */}
       <header style={{ position: 'sticky', top: 0, zIndex: 30, backgroundColor: '#070a0e', borderBottom: '1px solid #141d26', padding: '14px 18px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
         <button
           onClick={onMinimize}
@@ -377,13 +393,17 @@ export default function ActiveWorkout({
           const currentW = parseFloat(ex.currentWeight) || 0;
           const isNewPR = currentW > (ex.historicalRecord || 0);
           const thumbSrc = ex.gifUrl || ex.images?.[0] || 'https://images.unsplash.com/photo-1534438327276-14e5300c3a48?w=200';
+          const exHistory = getExerciseExecutionHistory(ex, completedSessions);
+          const activeChallenge = resolveActiveChallengeForExercise(ex, exHistory, decisionsMap);
+          const hasAcceptedChallenge = Boolean(activeChallenge);
+          const hasDiscomfort = Boolean(discomfortMap[ex.id]);
 
           return (
             <div
               key={ex.id}
               style={{
                 backgroundColor: '#141d26',
-                border: isFinished ? '1px solid #22c55e' : '1px solid #222f3e',
+                border: hasDiscomfort ? '1px solid #ef4444' : isFinished ? '1px solid #22c55e' : '1px solid #222f3e',
                 borderRadius: '16px',
                 padding: '12px',
                 display: 'flex',
@@ -412,17 +432,46 @@ export default function ActiveWorkout({
                     <h3 style={{ fontSize: '13px', fontWeight: '900', color: '#ffffff', margin: 0 }}>
                       {idx + 1}. {ex.name}
                     </h3>
-                    {isNewPR && (
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '3px', backgroundColor: 'rgba(250, 204, 21, 0.15)', color: '#facc15', fontSize: '9px', fontWeight: 'bold', padding: '2px 6px', borderRadius: '6px' }}>
-                        <Trophy style={{ width: '10px', height: '10px' }} /> PR
-                      </span>
-                    )}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                      {isNewPR && (
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '3px', backgroundColor: 'rgba(250, 204, 21, 0.15)', color: '#facc15', fontSize: '9px', fontWeight: 'bold', padding: '2px 6px', borderRadius: '6px' }}>
+                          <Trophy style={{ width: '10px', height: '10px' }} /> PR
+                        </span>
+                      )}
+                      {hasAcceptedChallenge && (
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '3px', backgroundColor: 'rgba(56, 189, 248, 0.16)', color: '#38bdf8', fontSize: '9px', fontWeight: 'bold', padding: '2px 6px', borderRadius: '6px' }}>
+                          🎯 DESAFIO
+                        </span>
+                      )}
+                    </div>
                   </div>
 
                   <p style={{ fontSize: '10px', color: '#9ca3af', margin: '3px 0 0 0', lineHeight: '1.35', display: 'flex', alignItems: 'center', gap: '4px' }}>
                     <Info style={{ width: '11px', height: '11px', color: '#22c55e', flexShrink: 0 }} />
                     <span>Alvo: <strong style={{ color: '#e5e7eb' }}>{ex.target}</strong> • Toque na foto para ver a execução</span>
                   </p>
+
+                  <button
+                    type="button"
+                    onClick={() => toggleDiscomfort(ex.id)}
+                    style={{
+                      marginTop: '6px',
+                      backgroundColor: hasDiscomfort ? 'rgba(239, 68, 68, 0.16)' : 'transparent',
+                      border: hasDiscomfort ? '1px solid #ef4444' : '1px solid #222f3e',
+                      color: hasDiscomfort ? '#f87171' : '#9ca3af',
+                      borderRadius: '6px',
+                      padding: '2px 7px',
+                      fontSize: '9px',
+                      fontWeight: 'bold',
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '4px'
+                    }}
+                  >
+                    <AlertCircle style={{ width: '10px', height: '10px' }} />
+                    <span>{hasDiscomfort ? 'Desconforto sinalizado (carga travada)' : 'Sinalizar dor / desconforto'}</span>
+                  </button>
                 </div>
               </div>
 

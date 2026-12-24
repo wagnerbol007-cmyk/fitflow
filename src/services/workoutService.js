@@ -228,3 +228,20 @@ export const generateSmartWorkouts = async ({ goal, equipmentPref = 'misto', cur
     }
   ];
 };
+
+export async function syncUserIntelligenceDecisions(uid, decisionsMap) {
+  if (!uid || !decisionsMap) return;
+  try {
+    const userRef = doc(db, 'users', uid);
+    await setDoc(
+      userRef,
+      {
+        intelligenceDecisions: decisionsMap,
+        updatedAt: new Date().toISOString()
+      },
+      { merge: true }
+    );
+  } catch (err) {
+    console.warn('Decisão salva localmente; sincronização Firestore pendente:', err);
+  }
+}
