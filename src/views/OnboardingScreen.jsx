@@ -20,7 +20,7 @@ const DRAFT_KEY = 'fitflow_onboarding_draft_v5';
 
 const SUBTARGETS_BY_STEP = {
   workout_A: ['Peitoral', 'Ombros', 'Tríceps'],
-  workout_B: ['Costas', 'Trapézio / Lombar', 'Bíceps', 'Antebraço'],
+  workout_B: ['Costas', 'Trapézio / Lombar', 'Bíceps', 'Antebraço', 'Core / Abdômen'],
   workout_C: [
     'Quadríceps',
     'Posterior',
@@ -30,6 +30,7 @@ const SUBTARGETS_BY_STEP = {
     'Core / Abdômen'
   ]
 };
+
 
 const SUBTARGET_COLORS = {
   Peitoral: { bg: 'rgba(59, 130, 246, 0.16)', text: '#93c5fd', border: 'rgba(59, 130, 246, 0.35)' },
@@ -93,85 +94,123 @@ function classifyExercise(ex) {
   const target = normalizeText(ex.target);
   const group = normalizeText(ex.muscleGroup);
 
-  if (/cardio|aerob/.test(target) || /esteira|eliptico|bicicleta ergom|treadmill|elliptical|jumping jack|polichinelo|burpee|corrida/.test(name)) {
-    return { workout: null, subTarget: 'Cardio' };
+  // 1) Ignora cardio puro na musculação
+  if (
+    /cardio|aerob/.test(target) ||
+    /esteira|eliptico|bicicleta ergom|treadmill|elliptical|jumping jack|polichinelo|burpee|corrida/.test(
+      name
+    )
+  ) {
+    return { workouts: [], subTarget: 'Cardio' };
   }
 
+  // 2) Core / Abdômen ANTES de Tríceps (evita "barras paralelas" da elevação de joelhos cair em Tríceps)
+  if (
+    /abdom|obliqu|prancha|plank|crunch|\bcore\b|elevacao de pernas?|elevacao de joelhos?|infra|supra/.test(
+      `${target} ${name}`
+    )
+  ) {
+    return { workouts: ['B', 'C'], subTarget: 'Core / Abdômen' };
+  }
+
+  // 3) Antebraço
   if (/antebrac|forearm|punho|wrist/.test(`${target} ${name}`)) {
-    return { workout: 'B', subTarget: 'Antebraço' };
+    return { workouts: ['B'], subTarget: 'Antebraço' };
   }
 
+  // 4) Bíceps (apenas Treino B)
   if (
     /bicep|braquial|brachialis/.test(target) ||
     /rosca|scott|concentrad|martelo|\bcurl\b/.test(name) ||
-    (/enrolamento/.test(name) && /polia|cabo|barra|halter|maquina/.test(name) && !/abdom|lombar|quadril/.test(name))
+    (/enrolamento/.test(name) &&
+      /polia|cabo|barra|halter|maquina/.test(name) &&
+      !/abdom|lombar|quadril/.test(name))
   ) {
-    return { workout: 'B', subTarget: 'Bíceps' };
+    return { workouts: ['B'], subTarget: 'Bíceps' };
   }
 
+  // 5) Tríceps (apenas Treino A)
   if (
     /tricep/.test(target) ||
-    /tricep|testa|frances|coice|pushdown|kickback|skull\s?crush|mergulho|paralela|\bdip\b/.test(name) ||
+    /tricep|testa|frances|coice|pushdown|kickback|skull\s?crush|mergulho|paralela|\bdip\b/.test(
+      name
+    ) ||
     /empurrao.*(polia|cabo|corda|barra|maquina)/.test(name)
   ) {
-    return { workout: 'A', subTarget: 'Tríceps' };
+    return { workouts: ['A'], subTarget: 'Tríceps' };
   }
 
+  // 6) Pernas (Treino C)
   if (/panturrilh|gemeos|soleo|calves|\bcalf\b/.test(`${target} ${name}`)) {
-    return { workout: 'C', subTarget: 'Panturrilha' };
+    return { workouts: ['C'], subTarget: 'Panturrilha' };
   }
   if (/adut|abdut|adductor|abductor/.test(`${target} ${name}`)) {
-    return { workout: 'C', subTarget: 'Adutores / Abdutores' };
+    return { workouts: ['C'], subTarget: 'Adutores / Abdutores' };
   }
   if (/glute|hip thrust|elevacao pelvica|ponte glutea|coice.*gluteo/.test(`${target} ${name}`)) {
-    return { workout: 'C', subTarget: 'Glúteos' };
-  }
-  if (/abdom|obliqu|prancha|plank|crunch|\bcore\b|elevacao de perna|elevacao de joelho|infra|supra/.test(`${target} ${name}`)) {
-    return { workout: 'C', subTarget: 'Core / Abdômen' };
+    return { workouts: ['C'], subTarget: 'Glúteos' };
   }
   if (/posterior|isquiot|hamstring|flexora|stiff|romeno|rdl/.test(`${target} ${name}`)) {
-    return { workout: 'C', subTarget: 'Posterior' };
+    return { workouts: ['C'], subTarget: 'Posterior' };
   }
-  if (/quadric|quads|agach|squat|leg press|extensora|afundo|avanco|passada|bulgaro|hack|sissy/.test(`${target} ${name}`)) {
-    return { workout: 'C', subTarget: 'Quadríceps' };
+  if (
+    /quadric|quads|agach|squat|leg press|extensora|afundo|avanco|passada|bulgaro|hack|sissy/.test(
+      `${target} ${name}`
+    )
+  ) {
+    return { workouts: ['C'], subTarget: 'Quadríceps' };
   }
 
+  // 7) Ombros (Treino A)
   if (
     /deltoid|ombro|shoulder|\bdelt\b|manguito|rotator/.test(target) ||
-    (/crucifixo inverso|voador inverso|peck deck inverso|rear delt/.test(name)) ||
-    /desenvolvimento|elevacao lateral|elevacao frontal|arnold|militar|shoulder press|lateral raise|front raise|face pull/.test(name)
+    /crucifixo inverso|voador inverso|peck deck inverso|rear delt/.test(name) ||
+    /desenvolvimento|elevacao lateral|elevacao frontal|arnold|militar|shoulder press|lateral raise|front raise|face pull/.test(
+      name
+    )
   ) {
-    return { workout: 'A', subTarget: 'Ombros' };
+    return { workouts: ['A'], subTarget: 'Ombros' };
   }
 
+  // 8) Peitoral (Treino A)
   if (
     /peit|pectoral|chest/.test(target) ||
-    /supino|crucifixo|voador|peck deck|crossover|flexao de braco|push[- ]?up|bench press|chest press|\bfly\b/.test(name)
+    /supino|crucifixo|voador|peck deck|crossover|flexao de braco|push[- ]?up|bench press|chest press|\bfly\b/.test(
+      name
+    )
   ) {
-    return { workout: 'A', subTarget: 'Peitoral' };
+    return { workouts: ['A'], subTarget: 'Peitoral' };
   }
 
+  // 9) Trapézio e Lombar (Treino B)
   if (
     /trapez|lombar|erector|lower back|\btrap/.test(target) ||
     /encolhimento|shrug|hiperextens|extensao lombar|bom dia|good morning/.test(name)
   ) {
-    return { workout: 'B', subTarget: 'Trapézio / Lombar' };
+    return { workouts: ['B'], subTarget: 'Trapézio / Lombar' };
   }
 
+  // 10) Costas / Dorsais (inclui traduções literais "suspensa frontal" e "fileira sentada")
   if (
     /dorsal|costa|\blats?\b|\bback\b|upper back/.test(target) ||
-    /puxada|remada|barra fixa|pull[- ]?up|chin[- ]?up|pulldown|pullover|serrote|\brow\b|levantamento terra/.test(name)
+    /suspensa\s+frontal|fileira\s+sentada|fileira.*(polia|cabo|maquina|barra|halter)/.test(
+      name
+    ) ||
+    /puxada|remada|barra fixa|pull[- ]?up|chin[- ]?up|pulldown|pullover|serrote|\brow\b|levantamento terra/.test(
+      name
+    )
   ) {
-    return { workout: 'B', subTarget: 'Costas' };
+    return { workouts: ['B'], subTarget: 'Costas' };
   }
 
-  if (/peit|chest/.test(group)) return { workout: 'A', subTarget: 'Peitoral' };
-  if (/ombro|deltoid|shoulder/.test(group)) return { workout: 'A', subTarget: 'Ombros' };
-  if (/costa|dorsal|back/.test(group)) return { workout: 'B', subTarget: 'Costas' };
-  if (/perna|leg|glute|coxa/.test(group)) return { workout: 'C', subTarget: 'Quadríceps' };
-  if (/core|abdom/.test(group)) return { workout: 'C', subTarget: 'Core / Abdômen' };
+  // 11) Fallbacks seguros (sem usar "Braços" genérico)
+  if (/peit|chest/.test(group)) return { workouts: ['A'], subTarget: 'Peitoral' };
+  if (/ombro|deltoid|shoulder/.test(group)) return { workouts: ['A'], subTarget: 'Ombros' };
+  if (/costa|dorsal|back/.test(group)) return { workouts: ['B'], subTarget: 'Costas' };
+  if (/perna|leg|glute|coxa/.test(group)) return { workouts: ['C'], subTarget: 'Quadríceps' };
+  if (/core|abdom/.test(group)) return { workouts: ['B', 'C'], subTarget: 'Core / Abdômen' };
 
-  return { workout: null, subTarget: 'Outro' };
+  return { workouts: [], subTarget: 'Outro' };
 }
 
 function shuffleArray(list) {
@@ -182,7 +221,6 @@ function shuffleArray(list) {
   }
   return arr;
 }
-
 function buildSmartSplitSample({
   catalog,
   step,
@@ -204,28 +242,31 @@ function buildSmartSplitSample({
   const boostPolia = /polia|cabo|corda|pulley/.test(normHint);
   const boostLivre = /halter|barra|livre|corporal|anil/.test(normHint);
   const boostMaquina = /maquina|smith|articulad/.test(normHint);
+  const wantsDesenv = /desenvolvimento|shoulder press/.test(normHint);
 
-  // Detecta quem tem menos de 1 ano de treino ou pediu exercícios tradicionais
   const preferClassics =
     /\b([1-9]|1[01])\s*mes|meio ano|iniciante|comecand|voltand|pouco tempo|basico|tradicion|acostumad|simples/.test(
       normHint
     );
 
-  const CLASSIC_REGEX =
-    /supino reto|supino inclinado|supino declinado|supino maquina|crucifixo|voador|peck deck|crossover|flexao de braco|desenvolvimento|elevacao lateral|elevacao frontal|crucifixo inverso|triceps.*(polia|corda|barra|testa|frances|maquina)|mergulho|paralela|puxada.*(frontal|alta|aberta|fechada|triangulo|polia|maquina)|remada.*(baixa|curvada|maquina|unilateral|serrote|cavalinho|sentad)|barra fixa|encolhimento|rosca.*(direta|alternada|martelo|scott|concentrada|inclinada|barra|polia|w)|agachamento|leg press|extensora|flexora|stiff|elevacao pelvica|afundo|passada|bulgaro|panturrilha|adutora|abdutora|abdominal|prancha/;
+  // Exercícios tradicionais reais de academia (incluindo traduções literais do catálogo)
+  // "desenvolvimento" fica de fora daqui de propósito para não dominar sempre o Treino A
+  const STAPLE_REGEX =
+    /supino reto|supino inclinado|supino declinado|supino.*maquina|crucifixo|voador|peck deck|crossover|flexao de braco|elevacao lateral|elevacao frontal|crucifixo inverso|mergulho assentado|mergulho.*maquina|paralela|triceps.*(maquina|polia|corda|barra|testa|frances)|suspensa frontal|puxada.*(frontal|alta|aberta|fechada|triangulo|polia|maquina)|fileira sentada|remada.*(sentada|baixa|curvada|maquina|unilateral|serrote|cavalinho)|barra fixa|encolhimento|rosca.*(scott|direta|alternada|martelo|concentrada|inclinada|barra|polia|maquina|w)|elevacao de joelhos?|abdominal|prancha|leg press horizontal|leg press|cadeira extensora|extensora|cadeira flexora|flexora sentada|cadeira abdutora|abdutora|cadeira adutora|adutora|panturrilha sentad|panturrilha.*maquina|panturrilha em pe|agachamento|elevacao pelvica|afundo|passada|stiff/;
 
+  // Variações exóticas ou traduções ruins que raramente fazem sentido no dia a dia
   const EXOTIC_REGEX =
-    /arrasto|drag curl|reverse grip|pegada invertida|revers[ao]\b|zotman|sissy|jefferson|atras da nuca|behind the neck|bom dia|good morning|\blinha\b/;
+    /arrasto|drag curl|reverse grip|pegada invertida|revers[ao]\b|zotman|sissy|jefferson|atras da nuca|behind the neck|bom dia|good morning|linha da barra|maquina t\b|t-bar/;
 
   const activeItems = [];
   const keywordMatches = [];
-  const bySubClassic = new Map();
+  const bySubStaple = new Map();
   const bySubOther = new Map();
 
   for (const ex of catalog) {
     const exId = String(ex.id).trim();
     const cls = classifyExercise(ex);
-    if (cls.workout !== splitLetter) continue;
+    if (!cls.workouts.includes(splitLetter)) continue;
 
     const eqCat = detectEquipCategory(ex);
     const compactItem = {
@@ -243,36 +284,47 @@ function buildSmartSplitSample({
 
     const exSearchable = normalizeText(`${ex.name} ${ex.equipmentLabel || ''}`);
     const hasKeywordHit = keywords.some((kw) => exSearchable.includes(kw));
-    const isClassic = CLASSIC_REGEX.test(exSearchable);
+    const isStaple = STAPLE_REGEX.test(exSearchable);
     const isExotic = EXOTIC_REGEX.test(exSearchable);
+    const isMesaFlexora = /mesa flexora/.test(exSearchable);
 
-    if (hasKeywordHit && (!isExotic || normHint.includes('arrasto') || normHint.includes('reversa'))) {
-      keywordMatches.push({ ...compactItem, score: isClassic ? 2 : 1 });
+    if (hasKeywordHit && (!isExotic || normHint.includes('arrasto') || normHint.includes('revers'))) {
+      keywordMatches.push({ ...compactItem, score: isStaple ? 2 : 1 });
     }
 
-    // Evita mandar variações exóticas quando o aluno quer o básico/tradicional (salvo se pediu)
-    if (preferClassics && isExotic && !hasKeywordHit) continue;
+    if (isExotic && !hasKeywordHit) continue;
+    // Se for menos de 1 ano e não pediu mesa flexora, prioriza cadeira flexora sentada
+    if (preferClassics && isMesaFlexora && !hasKeywordHit) continue;
+    // Em modo geração sem pedido explícito, segura Desenvolvimento na Máquina para variar melhor
+    if (
+      mode === 'generate_workout' &&
+      /desenvolvimento.*maquina/.test(exSearchable) &&
+      !wantsDesenv &&
+      !hasKeywordHit
+    ) {
+      continue;
+    }
 
+    // Em "Mais Máquinas", trata polia como equipamento igualmente bem-vindo (ex.: Fileira sentada no Polia / Tríceps corda)
     const isPreferredEquip =
       equipmentPref === 'misto' ||
       eqCat === equipmentPref ||
+      (equipmentPref === 'maquina' && eqCat === 'polia') ||
       (boostPolia && eqCat === 'polia') ||
       (boostLivre && eqCat === 'livre') ||
       (boostMaquina && eqCat === 'maquina');
 
-    // Dá prioridade aos clássicos (e depois à preferência de aparelho)
-    const targetMap = isClassic && isPreferredEquip ? bySubClassic : bySubOther;
+    const targetMap = isStaple && isPreferredEquip ? bySubStaple : bySubOther;
     if (!targetMap.has(cls.subTarget)) targetMap.set(cls.subTarget, []);
     targetMap.get(cls.subTarget).push({
       ...compactItem,
-      rank: (isClassic ? 2 : 0) + (isPreferredEquip ? 1 : 0)
+      rank: (isStaple ? 2 : 0) + (isPreferredEquip ? 1 : 0)
     });
   }
 
   const chosen = [...activeItems];
   const seen = new Set(activeItems.map((i) => i.id));
 
-  // 1) Garante até 20 itens que batam com o que o aluno acabou de pedir (ex.: "remada")
   const sortedKw = shuffleArray(keywordMatches).sort((a, b) => b.score - a.score);
   for (const item of sortedKw.slice(0, 20)) {
     if (chosen.length >= maxTotal) break;
@@ -282,12 +334,11 @@ function buildSmartSplitSample({
     }
   }
 
-  // 2) Preenche em round-robin entre os subgrupos priorizando clássicos embaralhados
-  const subKeys = Array.from(new Set([...bySubClassic.keys(), ...bySubOther.keys()]));
+  const subKeys = Array.from(new Set([...bySubStaple.keys(), ...bySubOther.keys()]));
   const buckets = subKeys.map((k) => {
-    const classics = shuffleArray(bySubClassic.get(k) || []);
+    const staples = shuffleArray(bySubStaple.get(k) || []);
     const others = shuffleArray(bySubOther.get(k) || []).sort((a, b) => b.rank - a.rank);
-    return [...classics, ...others];
+    return [...staples, ...others];
   });
 
   let cursor = 0;
@@ -309,6 +360,7 @@ function buildSmartSplitSample({
 
   return shuffleArray(chosen);
 }
+
 
 // Hidratação ESTRITA: traduz somente os IDs decididos pela IA — zero fallback automático
 function hydrateWorkoutStrict(rawWorkout, catalog) {
@@ -958,7 +1010,7 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
     return catalog
       .map((ex) => ({ ex, cls: classifyExercise(ex), equip: detectEquipCategory(ex) }))
       .filter(({ ex, cls, equip }) => {
-        if (cls.workout !== currentSplitLetter) return false;
+      if (!cls.workouts.includes(currentSplitLetter)) return false;
         if (workoutIds.has(String(ex.id).trim())) return false;
         if (swapTargetFilter !== 'ALL' && cls.subTarget !== swapTargetFilter) return false;
         if (swapEquipFilter !== 'ALL' && equip !== swapEquipFilter) return false;

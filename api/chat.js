@@ -323,22 +323,25 @@ Regras:
             .join(' | ')
         : 'Nenhum.';
 
-    const modeBlock =
+      const modeBlock =
       mode === 'edit_workout'
         ? `MODO EDITAR ${stepLabel}:
 - TROCAR: mantenha os outros IDs iguais e na mesma ordem; troque só o pedido.
 - REORDENAR: mantenha os mesmos IDs, mude só a ordem em "exercises".
 - ADICIONAR/REMOVER: altere só o pedido.
 - SÓ DÚVIDA (sem pedir mudança): responda em "reply" e use "workout": null.
-- Ao sugerir substituto, prefira exercícios tradicionais/conhecidos (se o aluno tiver menos de 1 ano de treino, evite variações exóticas ou pegadas obscuras).`
+- Ao sugerir substituto, prefira exercícios tradicionais e confortáveis de academia.`
         : `MODO CRIAR ${stepLabel}:
-- Escolha 6 a 7 exercícios distintos com boa distribuição muscular:
-  • Treino A: 3 Peito, 2 Ombro, 2 Tríceps (ou 2/2/2).
-  • Treino B: 3 a 4 Costas (misture puxada + remada), no MÁXIMO 2 Bíceps e, se couber, 1 Trapézio/Lombar.
-  • Treino C: distribua entre Quadríceps, Posterior, Glúteos, Panturrilha e Core.
-- NUNCA coloque dois exercícios quase iguais no mesmo treino (ex.: duas roscas Scott/Preacher).
-- NÍVEL DO ALUNO: se tiver menos de 1 ano de treino (ex.: 6 meses, iniciante ou voltando), PRIORIZE exercícios tradicionais e consagrados (supino reto/inclinado, crucifixo/voador, desenvolvimento, elevação lateral, tríceps corda/polia/testa; puxada frontal, remada baixa/máquina/curvada, rosca direta/alternada/martelo/scott; agachamento, leg press, extensora, flexora, elevação pélvica, panturrilha, abdominal/prancha). Evite variações avançadas/exóticas (tipo rosca de arrasto/drag curl ou reverse grip preacher curl) e traduções confusas com "linha" quando houver "remada".
-- Escreva "reason" curto (4 a 7 palavras) por exercício e explique a lógica em 2-3 frases no "reply".`;
+- Monte 6 exercícios distintos (ou 7 se o aluno pedir volume maior), seguindo o perfil real da entrevista e mantendo 4 séries de 10-12 reps (panturrilha: 15 reps) para hipertrofia quando couber no tempo.
+- Distribuição recomendada:
+  • Treino A: 3 Peitoral (ex.: supino reto, supino inclinado, crucifixo/peck deck), 1 a 2 Ombros (1 elevação lateral já é excelente — não force desenvolvimento se o catálogo só tiver máquina), 2 Tríceps (ex.: mergulho máquina, tríceps máquina/polia/corda).
+  • Treino B: 3 Costas (misture puxada vertical + remadas), 2 Bíceps diferentes (ex.: rosca scott + rosca direta/alternada/martelo; proibido repetir duas variações de scott/preacher) e, se couber, 1 Core/Abdômen (ex.: elevação de joelhos nas barras paralelas).
+  • Treino C: Pernas completas (composto como leg press + cadeira extensora + cadeira flexora sentada + cadeira abdutora + cadeira adutora + panturrilha).
+- Dicionário de traduções literais do catálogo (são exercícios ótimos e tradicionais!):
+  • "Na Máquina suspensa frontal" = Puxada Frontal na Máquina (costas).
+  • "Fileira sentada no Polia" = Remada Baixa/Sentada na Polia (costas).
+  • "Mergulho assentado na na Máquina" = Mergulho Sentado na Máquina (tríceps).
+- Ao escrever "reason" (4 a 7 palavras) e "reply" (2 a 3 frases), use o nome natural em português em vez de repetir erros de tradução como "fileira" ou "na na".`;
 
     const systemInstruction = `Coach FitFLOW (personal brasileiro, claro e direto).
 ${profileLine}
@@ -396,7 +399,7 @@ Regras:
     });
     let parsed = extractJsonObject(raw.content);
     let validation = parsed
-      ? validateWorkout(parsed.workout, allowedIdSet, mode, currentWorkoutExercises.length)
+        const modeBlock =? validateWorkout(parsed.workout, allowedIdSet, mode, currentWorkoutExercises.length)
       : {
           ok: false,
           reason:
