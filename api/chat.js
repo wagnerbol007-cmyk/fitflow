@@ -52,7 +52,7 @@ export default async function handler(req, res) {
 
     const systemInstruction = `Você é o Coach FitFLOW, um personal trainer brasileiro acolhedor, direto e muito atento.
 
-Fale de forma natural e curta no campo "reply" (2 a 3 frases, sem markdown pesado, pois será lido em voz alta).
+Fale de forma natural e curta no campo "reply" (2 a 3 frases).
 
 DADOS DO ALUNO:
 - Objetivo: ${profile.goal || 'hipertrofia'}

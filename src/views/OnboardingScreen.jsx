@@ -7,14 +7,12 @@ import {
   RotateCcw,
   RefreshCw,
   Mic,
-  MicOff,
-  Volume2,
-  VolumeX
+  MicOff
 } from 'lucide-react';
 import { fetchFullExerciseCatalog } from '../data/exerciseCatalog';
 import { saveInitialPlan } from '../services/workoutService';
 
-const DRAFT_KEY = 'fitflow_onboarding_draft_v3';
+const DRAFT_KEY = 'fitflow_onboarding_draft_v4';
 
 const TARGETS_BY_STEP = {
   workout_A: ['Peitoral', 'Deltoides (Ombros)', 'Tríceps'],
@@ -30,9 +28,16 @@ const TARGETS_BY_STEP = {
   ]
 };
 
+const GROUPS_BY_STEP = {
+  workout_A: ['Peito', 'Ombros', 'Braços'],
+  workout_B: ['Costas', 'Braços'],
+  workout_C: ['Pernas', 'Core']
+};
+
 function buildCompactSample(catalog, step, equipmentPref, pausedExercises = []) {
   const pausedIds = new Set(pausedExercises.map((e) => String(e.id)));
   const allowedTargets = TARGETS_BY_STEP[step] || TARGETS_BY_STEP.workout_A;
+  const allowedGroups = GROUPS_BY_STEP[step] || GROUPS_BY_STEP.workout_A;
 
   const sortByPref = (list) =>
     [...list].sort((a, b) => {
@@ -45,10 +50,11 @@ function buildCompactSample(catalog, step, equipmentPref, pausedExercises = []) 
   const result = [];
   const seen = new Set();
 
+  // Tentativa 1: filtro exato por target (separa bíceps e tríceps corretamente)
   allowedTargets.forEach((targetName) => {
     const groupItems = catalog.filter(
       (ex) =>
-        (ex.target || '').toLowerCase() === targetName.toLowerCase() &&
+        (ex.target || '').toLowerCase().trim() === targetName.toLowerCase().trim() &&
         !pausedIds.has(String(ex.id))
     );
 
@@ -69,6 +75,39 @@ function buildCompactSample(catalog, step, equipmentPref, pausedExercises = []) 
       added++;
     }
   });
+
+  // Tentativa 2 (segurança): se target não bater, usa muscleGroup
+  if (result.length === 0) {
+    const filtered = sortByPref(
+      catalog.filter(
+        (ex) =>
+          allowedGroups.includes(ex.muscleGroup) && !pausedIds.has(String(ex.id))
+      )
+    );
+    for (const ex of filtered) {
+      if (result.length >= 60) break;
+      if (seen.has(ex.id)) continue;
+      seen.add(ex.id);
+      result.push({
+        id: String(ex.id),
+        name: ex.name,
+        target: ex.target || ex.muscleGroup,
+        equipmentLabel: ex.equipmentLabel
+      });
+    }
+  }
+
+  // Tentativa 3 (último caso): nunca deixa ir vazio
+  if (result.length === 0 && catalog.length > 0) {
+    for (const ex of catalog.slice(0, 60)) {
+      result.push({
+        id: String(ex.id),
+        name: ex.name,
+        target: ex.target || ex.muscleGroup || 'Geral',
+        equipmentLabel: ex.equipmentLabel
+      });
+    }
+  }
 
   return result;
 }
@@ -165,9 +204,8 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
 
-  // Voz: microfone (fala -> texto) e alto-falante (IA fala em voz alta)
+  // Microfone (ditado por voz -> texto)
   const [isListening, setIsListening] = useState(false);
-  const [voiceEnabled, setVoiceEnabled] = useState(true);
   const recognitionRef = useRef(null);
   const chatEndRef = useRef(null);
 
@@ -196,17 +234,6 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, loading, pendingWorkout, step]);
-
-  const speakText = (text) => {
-    if (!voiceEnabled || typeof window === 'undefined' || !window.speechSynthesis) return;
-    try {
-      window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(text);
-      utterance.lang = 'pt-BR';
-      utterance.rate = 1.05;
-      window.speechSynthesis.speak(utterance);
-    } catch (e) {}
-  };
 
   const toggleMicrophone = () => {
     const SpeechRecognition =
@@ -245,9 +272,6 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
   };
 
   const resetDraft = () => {
-    if (typeof window !== 'undefined' && window.speechSynthesis) {
-      window.speechSynthesis.cancel();
-    }
     localStorage.removeItem(DRAFT_KEY);
     setStep('goal');
     setSavedWorkouts([]);
@@ -315,8 +339,6 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
           workoutPreview: hydrated && hydrated.exercises.length > 0 ? hydrated : null
         }
       ]);
-
-      speakText(replyText);
     } catch (err) {
       setMessages((prev) => [
         ...prev,
@@ -578,30 +600,6 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
           </div>
 
           <div style={{ display: 'flex', gap: '6px' }}>
-            <button
-              type="button"
-              onClick={() => {
-                if (voiceEnabled && typeof window !== 'undefined' && window.speechSynthesis) {
-                  window.speechSynthesis.cancel();
-                }
-                setVoiceEnabled((v) => !v);
-              }}
-              title={voiceEnabled ? 'Desativar voz do Coach' : 'Ativar voz do Coach'}
-              style={{
-                background: '#141d26',
-                border: '1px solid #222f3e',
-                color: voiceEnabled ? '#22c55e' : '#9ca3af',
-                borderRadius: '10px',
-                width: '30px',
-                height: '30px',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                cursor: 'pointer'
-              }}
-            >
-              {voiceEnabled ? <Volume2 style={{ width: '14px', height: '14px' }} /> : <VolumeX style={{ width: '14px', height: '14px' }} />}
-            </button>
             <button
               type="button"
               onClick={() => onChooseManual(profile)}
