@@ -39,20 +39,41 @@ function buildCompactSample(catalog, step, equipmentPref) {
     return aMatch - bMatch;
   });
 
-  return sorted.slice(0, 45).map((ex) => ({
-    id: ex.id,
-    name: ex.name,
-    muscleGroup: ex.muscleGroup,
-    equipmentLabel: ex.equipmentLabel
-  }));
+  // Garante variedade de cada músculo (ex: Peito, Ombro, Tríceps/Bíceps)
+  const result = [];
+  const seen = new Set();
+  for (const ex of sorted) {
+    if (seen.has(ex.id)) continue;
+    seen.add(ex.id);
+    result.push({
+      id: ex.id,
+      name: ex.name,
+      muscleGroup: ex.muscleGroup,
+      equipmentLabel: ex.equipmentLabel
+    });
+    if (result.length >= 70) break;
+  }
+  return result;
 }
 
 function hydrateWorkout(rawWorkout, catalog) {
   const byId = new Map(catalog.map((ex) => [String(ex.id), ex]));
-  const exercises = (rawWorkout.exercises || []).map((item, idx) => {
+  const seenIds = new Set();
+  const seenNames = new Set();
+
+  const exercises = [];
+  (rawWorkout.exercises || []).forEach((item, idx) => {
     const found = byId.get(String(item.id));
+    const uniqueKey = found ? String(found.id) : String(item.id || item.name);
+    const nameKey = (found?.name || item.name || '').toLowerCase().trim();
+
+    // Trava anti-duplicação
+    if (seenIds.has(uniqueKey) || (nameKey && seenNames.has(nameKey))) return;
+    seenIds.add(uniqueKey);
+    if (nameKey) seenNames.add(nameKey);
+
     if (!found) {
-      return {
+      exercises.push({
         id: item.id || `ex-${Date.now()}-${idx}`,
         name: item.name || 'Exercício',
         target: item.target || 'Geral',
@@ -63,9 +84,11 @@ function hydrateWorkout(rawWorkout, catalog) {
         historicalRecord: Number(item.currentWeight) || 20,
         currentWeight: String(item.currentWeight || '20'),
         currentReps: String(item.currentReps || '10')
-      };
+      });
+      return;
     }
-    return {
+
+    exercises.push({
       id: `${found.id}-${idx}`,
       catalogId: found.id,
       name: found.name,
@@ -77,7 +100,7 @@ function hydrateWorkout(rawWorkout, catalog) {
       historicalRecord: Number(item.currentWeight) || 20,
       currentWeight: String(item.currentWeight || '20'),
       currentReps: String(item.currentReps || '10')
-    };
+    });
   });
 
   return {
