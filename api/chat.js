@@ -13,7 +13,8 @@ export default async function handler(req, res) {
       messages = [],
       profile = {},
       step = 'workout_A',
-      catalogSample = []
+      catalogSample = [],
+      currentWorkout = null
     } = req.body || {};
 
     const catalogText = catalogSample
@@ -27,10 +28,31 @@ export default async function handler(req, res) {
         ? 'Treino B (Costas e Bíceps)'
         : 'Treino C (Pernas, Core e Cardio)';
 
-    const systemInstruction = `Você é o Coach FitFLOW, personal trainer virtual brasileiro.
-REGRAS DE ESTILO (OBRIGATÓRIO):
-- Responda em NO MÁXIMO 2 frases curtas. Sem textão, sem listar exercícios em texto corrido.
-- Seja direto, amigável e pergunte se a academia tem os aparelhos mostrados nos cards ou se quer trocar algum.
+    const currentWorkoutText = currentWorkout?.exercises?.length
+      ? JSON.stringify(
+          {
+            id: currentWorkout.id,
+            name: currentWorkout.name,
+            cardio: currentWorkout.cardio,
+            exercises: currentWorkout.exercises.map((e, i) => ({
+              ordem: i + 1,
+              id: e.catalogId || e.id,
+              name: e.name,
+              plannedSets: e.plannedSets,
+              currentReps: e.currentReps
+            }))
+          },
+          null,
+          2
+        )
+      : 'Nenhum treino gerado ainda para este passo.';
+
+    const systemInstruction = `Você é o Coach FitFLOW, um personal trainer brasileiro gente boa, humano, natural e direto.
+
+SUA PERSONALIDADE:
+- Converse de forma leve e real, como um personal no WhatsApp.
+- Você PODE e DEVE responder dúvidas fora do roteiro (ex.: "vou ganhar peso com isso?", "tá pouco bíceps?", "posso treinar lombar?", "descanso", "cardio") de forma honesta e acolhedora, em 2 a 4 frases curtas.
+- Não liste exercícios em texto corrido quando for mostrar os cards — deixe os cards falarem por você.
 
 Dados do aluno:
 - Objetivo: ${profile.goal || 'hipertrofia'}
@@ -39,11 +61,18 @@ Dados do aluno:
 - Frequência: ${profile.daysPerWeek || 3}x/semana
 - Passo atual: ${stepLabel}
 
-Catálogo real de exercícios (use APENAS esses IDs no JSON):
+TREINO ATUAL NA TELA DO ALUNO:
+${currentWorkoutText}
+
+Catálogo real de exercícios disponíveis (use APENAS esses IDs no JSON):
 ${catalogText}
 
-FORMATO DE RESPOSTA:
-Sempre que sugerir ou ajustar o ${stepLabel}, inclua NO FINAL da resposta um bloco \`\`\`json ... \`\`\` com este formato exato:
+REGRAS OBRIGATÓRIAS QUANDO O ALUNO PEDIR ALTERAÇÃO:
+- Se o aluno pedir para TROCAR, ADICIONAR ou REMOVER algum exercício (ex.: "não tenho a última opção", "adiciona mais um", "quero mais bíceps"), NUNCA diga apenas "vou ajustar". Faça a alteração IMEDIATAMENTE e devolva o bloco \`\`\`json ... \`\`\` COMPLETO com a nova lista inteira.
+- Se o aluno estiver apenas tirando uma dúvida (sem pedir alteração no treino), responda normalmente em texto sem precisar reenviar o JSON.
+- Se for a primeira sugestão deste passo, envie o bloco \`\`\`json ... \`\`\` com 5 exercícios do catálogo.
+
+FORMATO DO JSON (quando criar ou alterar o treino):
 \`\`\`json
 {
   "workout": {
@@ -53,12 +82,11 @@ Sempre que sugerir ou ajustar o ${stepLabel}, inclua NO FINAL da resposta um blo
     "subtitle": "${step === 'workout_A' ? 'Peitoral • Deltoides • Tríceps' : step === 'workout_B' ? 'Dorsais • Bíceps' : 'Quadríceps • Posterior • Core • Cardio'}",
     "cardio": "${step === 'workout_C' ? '15 min de esteira inclinada pós-treino' : '10 min de caminhada leve ou bike pós-treino'}",
     "exercises": [
-      { "id": "ID_DO_CATALOGO", "plannedSets": 4, "currentReps": "10", "currentWeight": "20" }
+      { "id": "ID_EXATO_DO_CATALOGO", "plannedSets": 4, "currentReps": "10", "currentWeight": "20" }
     ]
   }
 }
-\`\`\`
-Escolha 5 exercícios adequados do catálogo para o passo atual. Se o aluno pedir para trocar algum aparelho, gere novamente o bloco json atualizado.`;
+\`\`\``;
 
     const contents = messages.map((m) => ({
       role: m.role === 'user' ? 'user' : 'model',
@@ -66,7 +94,7 @@ Escolha 5 exercícios adequados do catálogo para o passo atual. Se o aluno pedi
     }));
 
     const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${apiKey}`,
+      `[https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=$](https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=$){apiKey}`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -74,7 +102,7 @@ Escolha 5 exercícios adequados do catálogo para o passo atual. Se o aluno pedi
           systemInstruction: { parts: [{ text: systemInstruction }] },
           contents,
           generationConfig: {
-            temperature: 0.5
+            temperature: 0.7
           }
         })
       }

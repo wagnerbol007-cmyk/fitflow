@@ -179,12 +179,14 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
       const response = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+          body: JSON.stringify({
           step: targetStep,
           profile: currentProfile,
-          messages: convoMessages.slice(-8),
-          catalogSample: compactSample
+          messages: convoMessages.slice(-10),
+          catalogSample: compactSample,
+          currentWorkout: pendingWorkout
         })
+
       });
 
       const data = await response.json();
