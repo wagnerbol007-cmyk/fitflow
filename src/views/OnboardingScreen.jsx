@@ -93,7 +93,14 @@ function hydrateWorkout(rawWorkout, catalog, pausedExercises = []) {
   (rawWorkout.exercises || []).forEach((item, idx) => {
     const cleanId = String(item.id || '').trim();
     const cleanName = (item.name || '').toLowerCase().trim();
-    const found = byId.get(cleanId) || (cleanName ? byName.get(cleanName) : null);
+    let found = byId.get(cleanId) || (cleanName ? byName.get(cleanName) : null);
+
+    // Tentativa extra: busca parcial pelo nome caso a IA abrevie ou mude algo pequeno
+    if (!found && cleanName) {
+      found = catalog.find(
+        (ex) => (ex.name || '').toLowerCase().includes(cleanName)
+      );
+    }
 
     if (!found) return;
 
@@ -119,6 +126,7 @@ function hydrateWorkout(rawWorkout, catalog, pausedExercises = []) {
     });
   });
 
+  // Garante no mínimo 6 exercícios reais e diferentes (primeiro por target, depois por muscleGroup)
   if (exercises.length < 6 && catalog.length > 0) {
     const stepKey =
       rawWorkout.id === 'B'
@@ -128,10 +136,18 @@ function hydrateWorkout(rawWorkout, catalog, pausedExercises = []) {
         : 'workout_A';
     const allowedTargets = TARGETS_BY_STEP[stepKey] || TARGETS_BY_STEP.workout_A;
 
+    const fallbackGroups =
+      stepKey === 'workout_B'
+        ? ['Costas', 'Braços']
+        : stepKey === 'workout_C'
+        ? ['Pernas', 'Core']
+        : ['Peito', 'Ombros', 'Braços'];
+
+    // Tentativa 1: por target exato
     for (const ex of catalog) {
       if (exercises.length >= 6) break;
-      const t = (ex.target || '').toLowerCase();
-      if (!allowedTargets.some((at) => at.toLowerCase() === t)) continue;
+      const t = (ex.target || '').toLowerCase().trim();
+      if (!allowedTargets.some((at) => at.toLowerCase().trim() === t)) continue;
       if (pausedIds.has(String(ex.id))) continue;
       const nameKey = (ex.name || '').toLowerCase().trim();
       if (seenIds.has(String(ex.id)) || (nameKey && seenNames.has(nameKey))) continue;
@@ -152,6 +168,33 @@ function hydrateWorkout(rawWorkout, catalog, pausedExercises = []) {
         currentReps: '12'
       });
     }
+
+    // Tentativa 2 (plano B): por muscleGroup
+    if (exercises.length < 6) {
+      for (const ex of catalog) {
+        if (exercises.length >= 6) break;
+        if (!fallbackGroups.includes(ex.muscleGroup)) continue;
+        if (pausedIds.has(String(ex.id))) continue;
+        const nameKey = (ex.name || '').toLowerCase().trim();
+        if (seenIds.has(String(ex.id)) || (nameKey && seenNames.has(nameKey))) continue;
+
+        seenIds.add(String(ex.id));
+        if (nameKey) seenNames.add(nameKey);
+        exercises.push({
+          id: `${ex.id}-${exercises.length}`,
+          catalogId: ex.id,
+          name: ex.name,
+          target: ex.target,
+          equipmentLabel: ex.equipmentLabel,
+          gifUrl: ex.gifUrl,
+          images: ex.images,
+          plannedSets: 3,
+          historicalRecord: 20,
+          currentWeight: '20',
+          currentReps: '12'
+        });
+      }
+    }
   }
 
   return {
@@ -159,6 +202,7 @@ function hydrateWorkout(rawWorkout, catalog, pausedExercises = []) {
     exercises
   };
 }
+
 
 export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
   const firstName = user?.displayName?.split(' ')[0] || 'Atleta';
