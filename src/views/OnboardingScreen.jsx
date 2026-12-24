@@ -1,399 +1,582 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Dumbbell, Flame, Activity, Sparkles, ArrowRight, Wrench, Ruler, Send, CheckCircle2, ArrowLeft } from 'lucide-react';
+import { Sparkles, Send, CheckCircle2, Wrench, RotateCcw } from 'lucide-react';
+import { fetchFullExerciseCatalog } from '../data/exerciseCatalog';
 import { saveInitialPlan } from '../services/workoutService';
 
-function extractWorkoutsJson(text) {
+const DRAFT_KEY = 'fitflow_onboarding_draft_v2';
+
+function extractWorkoutJson(text) {
   const match = text.match(/```json\s*([\s\S]*?)```/i);
   if (!match) return null;
   try {
     const parsed = JSON.parse(match[1].trim());
-    if (Array.isArray(parsed?.workouts) && parsed.workouts.length > 0) {
-      return parsed.workouts;
+    if (parsed?.workout && Array.isArray(parsed.workout.exercises)) {
+      return parsed.workout;
     }
   } catch (e) {
-    console.warn('JSON ainda inválido ou incompleto:', e);
+    console.warn('JSON inválido:', e);
   }
   return null;
 }
 
-function cleanMessageText(text) {
-  return text.replace(/```json[\s\S]*?```/gi, '').trim();
+function cleanText(text) {
+  return (text || '').replace(/```json[\s\S]*?```/gi, '').trim();
+}
+
+function buildCompactSample(catalog, step, equipmentPref) {
+  const groupsByStep = {
+    workout_A: ['Peito', 'Ombros', 'Braços'],
+    workout_B: ['Costas', 'Braços'],
+    workout_C: ['Pernas', 'Core']
+  };
+  const allowedGroups = groupsByStep[step] || ['Peito', 'Costas', 'Pernas'];
+
+  const filtered = catalog.filter((ex) => allowedGroups.includes(ex.muscleGroup));
+  const sorted = [...filtered].sort((a, b) => {
+    if (equipmentPref === 'misto') return 0;
+    const aMatch = a.equipmentType === equipmentPref ? 0 : 1;
+    const bMatch = b.equipmentType === equipmentPref ? 0 : 1;
+    return aMatch - bMatch;
+  });
+
+  return sorted.slice(0, 45).map((ex) => ({
+    id: ex.id,
+    name: ex.name,
+    muscleGroup: ex.muscleGroup,
+    equipmentLabel: ex.equipmentLabel
+  }));
+}
+
+function hydrateWorkout(rawWorkout, catalog) {
+  const byId = new Map(catalog.map((ex) => [String(ex.id), ex]));
+  const exercises = (rawWorkout.exercises || []).map((item, idx) => {
+    const found = byId.get(String(item.id));
+    if (!found) {
+      return {
+        id: item.id || `ex-${Date.now()}-${idx}`,
+        name: item.name || 'Exercício',
+        target: item.target || 'Geral',
+        equipmentLabel: item.equipmentLabel || 'Academia',
+        gifUrl: '',
+        images: [],
+        plannedSets: Number(item.plannedSets) || 4,
+        historicalRecord: Number(item.currentWeight) || 20,
+        currentWeight: String(item.currentWeight || '20'),
+        currentReps: String(item.currentReps || '10')
+      };
+    }
+    return {
+      id: `${found.id}-${idx}`,
+      catalogId: found.id,
+      name: found.name,
+      target: found.target,
+      equipmentLabel: found.equipmentLabel,
+      gifUrl: found.gifUrl,
+      images: found.images,
+      plannedSets: Number(item.plannedSets) || 4,
+      historicalRecord: Number(item.currentWeight) || 20,
+      currentWeight: String(item.currentWeight || '20'),
+      currentReps: String(item.currentReps || '10')
+    };
+  });
+
+  return {
+    ...rawWorkout,
+    exercises
+  };
 }
 
 export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
-  const [goal, setGoal] = useState('hipertrofia');
-  const [equipmentPref, setEquipmentPref] = useState('misto');
-  const [heightCm, setHeightCm] = useState('175');
-  const [currentWeight, setCurrentWeight] = useState('65');
-  const [targetWeight, setTargetWeight] = useState('80');
-  const [daysPerWeek, setDaysPerWeek] = useState(3);
-  const [loading, setLoading] = useState(false);
+  const firstName = user?.displayName?.split(' ')[0] || 'Atleta';
 
-  // Estado do Chat IA
-  const [chatMode, setChatMode] = useState(false);
-  const [messages, setMessages] = useState([]);
+  const loadDraft = () => {
+    try {
+      const raw = localStorage.getItem(DRAFT_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.step) return parsed;
+      }
+    } catch (e) {}
+    return null;
+  };
+
+  const saved = loadDraft();
+
+  const [step, setStep] = useState(saved?.step || 'goal');
+  // steps: 'goal' | 'equipment' | 'measures' | 'days' | 'workout_A' | 'workout_B' | 'workout_C'
+  const [profile, setProfile] = useState(
+    saved?.profile || {
+      goal: 'hipertrofia',
+      equipmentPref: 'misto',
+      heightCm: 175,
+      currentWeight: 65,
+      targetWeight: 80,
+      daysPerWeek: 3
+    }
+  );
+  const [messages, setMessages] = useState(
+    saved?.messages || [
+      {
+        role: 'model',
+        text: `Fala, ${firstName}! Sou seu Coach FitFLOW. Vamos montar sua ficha passo a passo. Qual é o seu objetivo principal?`
+      }
+    ]
+  );
+  const [savedWorkouts, setSavedWorkouts] = useState(saved?.savedWorkouts || []);
+  const [pendingWorkout, setPendingWorkout] = useState(saved?.pendingWorkout || null);
+
+  const [heightInput, setHeightInput] = useState(String(profile.heightCm || 175));
+  const [weightInput, setWeightInput] = useState(String(profile.currentWeight || 65));
+  const [targetInput, setTargetInput] = useState(String(profile.targetWeight || 80));
+
+  const [catalog, setCatalog] = useState([]);
   const [inputText, setInputText] = useState('');
-  const [suggestedWorkouts, setSuggestedWorkouts] = useState(null);
+  const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const chatEndRef = useRef(null);
 
   useEffect(() => {
+    fetchFullExerciseCatalog()
+      .then((list) => setCatalog(list))
+      .catch((err) => console.warn('Erro ao carregar catálogo:', err));
+  }, []);
+
+  // Salva rascunho automaticamente a cada mudança
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        DRAFT_KEY,
+        JSON.stringify({ step, profile, messages, savedWorkouts, pendingWorkout })
+      );
+    } catch (e) {}
+  }, [step, profile, messages, savedWorkouts, pendingWorkout]);
+
+  useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, loading]);
+  }, [messages, loading, pendingWorkout, step]);
 
-  const goals = [
-    { id: 'hipertrofia', title: 'Ganhar Massa (Hipertrofia)', desc: 'Foco em carga progressiva e volume muscular', icon: Dumbbell },
-    { id: 'emagrecimento', title: 'Perder Peso / Definição', desc: 'Mais repetições, ritmo alto e gasto calórico', icon: Flame },
-    { id: 'condicionamento', title: 'Condicionamento e Saúde', desc: 'Equilíbrio de força, resistência e mobilidade', icon: Activity }
-  ];
-
-  const calculateStatus = () => {
-    const h = (parseFloat(heightCm) || 0) / 100;
-    const w = parseFloat(currentWeight) || 0;
-    if (h <= 0.5 || w <= 20) return null;
-
-    const bmi = w / (h * h);
-    const minIdeal = (18.5 * h * h).toFixed(1);
-    const maxIdeal = (24.9 * h * h).toFixed(1);
-
-    if (bmi < 18.5) return { bmi: bmi.toFixed(1), label: 'Abaixo do peso', color: '#38bdf8', range: `${minIdeal}kg - ${maxIdeal}kg` };
-    if (bmi < 25) return { bmi: bmi.toFixed(1), label: 'Peso ideal', color: '#22c55e', range: `${minIdeal}kg - ${maxIdeal}kg` };
-    if (bmi < 30) return { bmi: bmi.toFixed(1), label: 'Acima do peso', color: '#f59e0b', range: `${minIdeal}kg - ${maxIdeal}kg` };
-    return { bmi: bmi.toFixed(1), label: 'Obesidade', color: '#ef4444', range: `${minIdeal}kg - ${maxIdeal}kg` };
+  const resetDraft = () => {
+    localStorage.removeItem(DRAFT_KEY);
+    setStep('goal');
+    setSavedWorkouts([]);
+    setPendingWorkout(null);
+    setMessages([
+      {
+        role: 'model',
+        text: `Fala, ${firstName}! Recomeçamos. Qual é o seu objetivo principal?`
+      }
+    ]);
   };
 
-  const bodyStatus = calculateStatus();
-
-  const getProfilePayload = () => ({
-    goal,
-    equipmentPref,
-    heightCm: parseFloat(heightCm) || 175,
-    currentWeight: parseFloat(currentWeight) || 70,
-    targetWeight: parseFloat(targetWeight) || 75,
-    bmi: bodyStatus ? parseFloat(bodyStatus.bmi) : null,
-    bodyStatusLabel: bodyStatus ? bodyStatus.label : 'Não informado',
-    daysPerWeek
-  });
-
-  const callAiCoach = async (conversationMessages) => {
+  const askAiForWorkout = async (targetStep, currentProfile, convoMessages) => {
     setLoading(true);
     try {
+      const fullCatalog = catalog.length > 0 ? catalog : await fetchFullExerciseCatalog();
+      if (catalog.length === 0) setCatalog(fullCatalog);
+
+      const compactSample = buildCompactSample(fullCatalog, targetStep, currentProfile.equipmentPref);
+
       const response = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          messages: conversationMessages,
-          profile: getProfilePayload()
+          step: targetStep,
+          profile: currentProfile,
+          messages: convoMessages.slice(-8),
+          catalogSample: compactSample
         })
       });
+
       const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.error || 'Erro ao conversar com o Coach IA');
-      }
+      if (!response.ok) throw new Error(data.error || 'Erro ao conectar com a IA');
 
       const rawReply = data.reply || '';
-      const extracted = extractWorkoutsJson(rawReply);
-      if (extracted) {
-        setSuggestedWorkouts(extracted);
+      const rawWorkout = extractWorkoutJson(rawReply);
+      const hydrated = rawWorkout ? hydrateWorkout(rawWorkout, fullCatalog) : null;
+
+      if (hydrated) {
+        setPendingWorkout(hydrated);
       }
 
-      setMessages([
-        ...conversationMessages,
-        { role: 'model', text: cleanMessageText(rawReply) || rawReply }
-      ]);
-    } catch (err) {
-      setMessages([
-        ...conversationMessages,
+      setMessages((prev) => [
+        ...prev,
         {
           role: 'model',
-          text: `Ops, não consegui conectar com a IA agora (${err.message}). Confere se a variável GEMINI_API_KEY está salva na Vercel.`
+          text: cleanText(rawReply) || 'Dá uma olhada nesses aparelhos. Sua academia tem todos?',
+          workoutPreview: hydrated
         }
+      ]);
+    } catch (err) {
+      setMessages((prev) => [
+        ...prev,
+        { role: 'model', text: `Ops, falhou a conexão (${err.message}). Tenta de novo!` }
       ]);
     } finally {
       setLoading(false);
     }
   };
 
-  const handleStartAiChat = async (e) => {
-    e.preventDefault();
-    const profile = getProfilePayload();
-    const initialUserMsg = {
-      role: 'user',
-      text: `Oi Coach! Quero montar uma ficha ABC (${profile.daysPerWeek}x/semana) para ${profile.goal}, preferência de aparelhos "${profile.equipmentPref}", ${profile.heightCm}cm, ${profile.currentWeight}kg (meta ${profile.targetWeight}kg). Me sugere o Treino A e um plano de cardio primeiro?`
-    };
-    setChatMode(true);
-    setMessages([initialUserMsg]);
-    setSuggestedWorkouts(null);
-    await callAiCoach([initialUserMsg]);
+  const handleSelectGoal = (goalId, label) => {
+    setProfile((p) => ({ ...p, goal: goalId }));
+    setMessages((prev) => [
+      ...prev,
+      { role: 'user', text: label },
+      { role: 'model', text: 'Boa! E o que você prefere nos aparelhos?' }
+    ]);
+    setStep('equipment');
   };
 
-  const handleSendMessage = async (e) => {
-    e.preventDefault();
-    const trimmed = inputText.trim();
-    if (!trimmed || loading) return;
-
-    const updated = [...messages, { role: 'user', text: trimmed }];
-    setMessages(updated);
-    setInputText('');
-    await callAiCoach(updated);
+  const handleSelectEquipment = (prefId, label) => {
+    setProfile((p) => ({ ...p, equipmentPref: prefId }));
+    setMessages((prev) => [
+      ...prev,
+      { role: 'user', text: label },
+      { role: 'model', text: 'Show! Me confirma sua altura, peso atual e peso meta:' }
+    ]);
+    setStep('measures');
   };
 
-  const handleApproveAndSave = async () => {
-    if (!suggestedWorkouts) return;
+  const handleSubmitMeasures = (e) => {
+    e.preventDefault();
+    const h = parseFloat(heightInput) || 175;
+    const w = parseFloat(weightInput) || 65;
+    const t = parseFloat(targetInput) || 80;
+    const hM = h / 100;
+    const bmi = hM > 0.5 ? parseFloat((w / (hM * hM)).toFixed(1)) : null;
+    const label = !bmi
+      ? 'Não informado'
+      : bmi < 18.5
+      ? 'Abaixo do peso'
+      : bmi < 25
+      ? 'Peso ideal'
+      : bmi < 30
+      ? 'Acima do peso'
+      : 'Obesidade';
+
+    setProfile((p) => ({
+      ...p,
+      heightCm: h,
+      currentWeight: w,
+      targetWeight: t,
+      bmi,
+      bodyStatusLabel: label
+    }));
+
+    setMessages((prev) => [
+      ...prev,
+      { role: 'user', text: `${h} cm, ${w} kg → meta ${t} kg` },
+      { role: 'model', text: 'Perfeito! Quantos dias por semana você pretende treinar?' }
+    ]);
+    setStep('days');
+  };
+
+  const handleSelectDays = async (days) => {
+    const nextProfile = { ...profile, daysPerWeek: days };
+    setProfile(nextProfile);
+    const nextMsgs = [
+      ...messages,
+      { role: 'user', text: `${days}x por semana` }
+    ];
+    setMessages(nextMsgs);
+    setStep('workout_A');
+    setPendingWorkout(null);
+
+    await askAiForWorkout('workout_A', nextProfile, [
+      ...nextMsgs,
+      { role: 'user', text: 'Pode me sugerir o Treino A (Peito, Ombro e Tríceps) com aparelhos do catálogo?' }
+    ]);
+  };
+
+  const handleApproveCurrentWorkout = async () => {
+    if (!pendingWorkout || loading || saving) return;
+
+    const updatedWorkouts = [
+      ...savedWorkouts.filter((w) => w.id !== pendingWorkout.id),
+      pendingWorkout
+    ];
+    setSavedWorkouts(updatedWorkouts);
+    setPendingWorkout(null);
+
+    if (step === 'workout_A') {
+      const userMsg = { role: 'user', text: 'Aprovado o Treino A! Pode montar o Treino B.' };
+      const nextMsgs = [...messages, userMsg];
+      setMessages(nextMsgs);
+      setStep('workout_B');
+      await askAiForWorkout('workout_B', profile, nextMsgs);
+      return;
+    }
+
+    if (step === 'workout_B') {
+      const userMsg = { role: 'user', text: 'Aprovado o Treino B! Agora monta o Treino C com cardio.' };
+      const nextMsgs = [...messages, userMsg];
+      setMessages(nextMsgs);
+      setStep('workout_C');
+      await askAiForWorkout('workout_C', profile, nextMsgs);
+      return;
+    }
+
+    // Final: Treino C aprovado -> salva no Supabase
     setSaving(true);
     try {
-      const profile = getProfilePayload();
-      const savedData = await saveInitialPlan(user.uid, profile, suggestedWorkouts);
+      const savedData = await saveInitialPlan(user.uid, profile, updatedWorkouts);
+      localStorage.removeItem(DRAFT_KEY);
       onComplete(savedData);
     } catch (error) {
-      console.error('Erro ao salvar plano inicial:', error);
+      console.error('Erro ao salvar ficha:', error);
       alert('Erro ao salvar sua ficha no Supabase. Tente novamente.');
     } finally {
       setSaving(false);
     }
   };
 
-  if (chatMode) {
-    return (
-      <div style={{ display: 'flex', justifyContent: 'center', minHeight: '100vh', backgroundColor: '#000000' }}>
-        <div style={{ width: '100%', maxWidth: '420px', backgroundColor: '#0b1118', minHeight: '100vh', display: 'flex', flexDirection: 'column', borderLeft: '1px solid #141d26', borderRight: '1px solid #141d26' }}>
-          {/* Cabeçalho do Chat */}
-          <div style={{ padding: '14px 16px', borderBottom: '1px solid #141d26', display: 'flex', alignItems: 'center', gap: '10px', backgroundColor: '#0f1721' }}>
-            <button
-              type="button"
-              onClick={() => setChatMode(false)}
-              style={{ background: 'none', border: '1px solid #222f3e', color: '#d1d5db', borderRadius: '10px', width: '34px', height: '34px', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
-            >
-              <ArrowLeft style={{ width: '16px', height: '16px' }} />
-            </button>
-            <div>
-              <h2 style={{ fontSize: '15px', fontWeight: '900', color: '#ffffff', margin: 0, display: 'flex', alignItems: 'center', gap: '6px' }}>
-                <Sparkles style={{ width: '15px', height: '15px', color: '#22c55e' }} />
-                Coach FitFLOW (IA)
-              </h2>
-              <span style={{ fontSize: '10px', color: '#9ca3af' }}>Ajuste aparelhos, séries e cardio antes de salvar</span>
-            </div>
+  const handleSendText = async (e) => {
+    e.preventDefault();
+    const trimmed = inputText.trim();
+    if (!trimmed || loading || !step.startsWith('workout_')) return;
+
+    const nextMsgs = [...messages, { role: 'user', text: trimmed }];
+    setMessages(nextMsgs);
+    setInputText('');
+    await askAiForWorkout(step, profile, nextMsgs);
+  };
+
+  const isWorkoutStep = step.startsWith('workout_');
+
+  return (
+    <div style={{ display: 'flex', justifyContent: 'center', minHeight: '100vh', backgroundColor: '#000000' }}>
+      <div style={{ width: '100%', maxWidth: '420px', backgroundColor: '#0b1118', minHeight: '100vh', display: 'flex', flexDirection: 'column', borderLeft: '1px solid #141d26', borderRight: '1px solid #141d26' }}>
+        {/* Header */}
+        <div style={{ padding: '12px 14px', borderBottom: '1px solid #141d26', display: 'flex', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#0f1721' }}>
+          <div>
+            <h2 style={{ fontSize: '15px', fontWeight: '900', color: '#ffffff', margin: 0, display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <Sparkles style={{ width: '15px', height: '15px', color: '#22c55e' }} />
+              Coach FitFLOW (IA)
+            </h2>
+            <span style={{ fontSize: '10px', color: '#9ca3af' }}>
+              {step === 'workout_A'
+                ? 'Passo 1/3 • Montando Treino A'
+                : step === 'workout_B'
+                ? 'Passo 2/3 • Montando Treino B'
+                : step === 'workout_C'
+                ? 'Passo 3/3 • Montando Treino C + Cardio'
+                : 'Configurando seu perfil'}
+            </span>
           </div>
 
-          {/* Lista de Mensagens */}
-          <div style={{ flex: 1, overflowY: 'auto', padding: '16px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-            {messages.map((m, idx) => {
-              const isUser = m.role === 'user';
-              return (
+          <div style={{ display: 'flex', gap: '6px' }}>
+            <button
+              type="button"
+              onClick={() => onChooseManual(profile)}
+              title="Montar manualmente"
+              style={{ background: '#141d26', border: '1px solid #222f3e', color: '#22c55e', borderRadius: '10px', padding: '6px 8px', fontSize: '10px', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '4px', cursor: 'pointer' }}
+            >
+              <Wrench style={{ width: '12px', height: '12px' }} />
+              Manual
+            </button>
+            <button
+              type="button"
+              onClick={resetDraft}
+              title="Recomeçar"
+              style={{ background: '#141d26', border: '1px solid #222f3e', color: '#9ca3af', borderRadius: '10px', width: '30px', height: '30px', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
+            >
+              <RotateCcw style={{ width: '13px', height: '13px' }} />
+            </button>
+          </div>
+        </div>
+
+        {/* Conversa */}
+        <div style={{ flex: 1, overflowY: 'auto', padding: '14px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+          {messages.map((m, idx) => {
+            const isUser = m.role === 'user';
+            return (
+              <div key={idx} style={{ display: 'flex', flexDirection: 'column', gap: '8px', alignSelf: isUser ? 'flex-end' : 'flex-start', maxWidth: '92%' }}>
                 <div
-                  key={idx}
                   style={{
-                    alignSelf: isUser ? 'flex-end' : 'flex-start',
-                    maxWidth: '88%',
                     backgroundColor: isUser ? '#22c55e' : '#141d26',
                     color: isUser ? '#000000' : '#f3f4f6',
                     border: isUser ? 'none' : '1px solid #222f3e',
                     borderRadius: isUser ? '14px 14px 4px 14px' : '14px 14px 14px 4px',
                     padding: '10px 12px',
                     fontSize: '12px',
-                    lineHeight: '1.45',
-                    whiteSpace: 'pre-wrap'
+                    lineHeight: '1.45'
                   }}
                 >
                   {m.text}
                 </div>
-              );
-            })}
-            {loading && (
-              <div style={{ alignSelf: 'flex-start', backgroundColor: '#141d26', border: '1px solid #222f3e', borderRadius: '14px', padding: '10px 12px', fontSize: '12px', color: '#22c55e' }}>
-                Coach está pensando no seu treino...
-              </div>
-            )}
-            <div ref={chatEndRef} />
-          </div>
 
-          {/* Botão de Salvar quando a IA gerar o JSON aprovado */}
-          {suggestedWorkouts && (
-            <div style={{ padding: '10px 16px', backgroundColor: 'rgba(34, 197, 94, 0.1)', borderTop: '1px solid rgba(34, 197, 94, 0.35)' }}>
-              <button
-                type="button"
-                disabled={saving}
-                onClick={handleApproveAndSave}
-                style={{ width: '100%', backgroundColor: '#22c55e', color: '#000000', fontWeight: '900', fontSize: '12px', padding: '12px', borderRadius: '12px', border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
-              >
-                <CheckCircle2 style={{ width: '16px', height: '16px' }} />
-                <span>{saving ? 'SALVANDO NO SUPABASE...' : `SALVAR FICHA (${suggestedWorkouts.length} TREINOS)`}</span>
-              </button>
+                {/* Cards com GIF do aparelho */}
+                {m.workoutPreview && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                    {m.workoutPreview.cardio && (
+                      <div style={{ backgroundColor: 'rgba(249, 115, 22, 0.12)', border: '1px solid rgba(249, 115, 22, 0.35)', borderRadius: '10px', padding: '7px 10px', fontSize: '11px', color: '#fdba74' }}>
+                        <strong>Cardio:</strong> {m.workoutPreview.cardio}
+                      </div>
+                    )}
+                    {(m.workoutPreview.exercises || []).map((ex, eIdx) => (
+                      <div
+                        key={eIdx}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '10px',
+                          backgroundColor: '#141d26',
+                          border: '1px solid #222f3e',
+                          borderRadius: '12px',
+                          padding: '8px'
+                        }}
+                      >
+                        {ex.gifUrl ? (
+                          <img
+                            src={ex.gifUrl}
+                            alt={ex.name}
+                            style={{ width: '56px', height: '56px', borderRadius: '8px', objectFit: 'cover', backgroundColor: '#ffffff', flexShrink: 0 }}
+                          />
+                        ) : (
+                          <div style={{ width: '56px', height: '56px', borderRadius: '8px', backgroundColor: '#0b1118', flexShrink: 0 }} />
+                        )}
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontSize: '12px', fontWeight: '800', color: '#ffffff', lineHeight: '1.2' }}>
+                            {ex.name}
+                          </div>
+                          <div style={{ fontSize: '10px', color: '#9ca3af', marginTop: '2px' }}>
+                            {ex.equipmentLabel} • {ex.plannedSets}x{ex.currentReps}
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+
+          {loading && (
+            <div style={{ alignSelf: 'flex-start', backgroundColor: '#141d26', border: '1px solid #222f3e', borderRadius: '14px', padding: '10px 12px', fontSize: '12px', color: '#22c55e' }}>
+              Coach está separando os aparelhos...
             </div>
           )}
 
-          {/* Campo de Envio */}
-          <form onSubmit={handleSendMessage} style={{ padding: '12px 16px', borderTop: '1px solid #141d26', display: 'flex', gap: '8px', backgroundColor: '#0f1721' }}>
-            <input
-              type="text"
-              value={inputText}
-              onChange={(e) => setInputText(e.target.value)}
-              placeholder="Ex: Não tenho Peck Deck, troca por..."
-              style={{ flex: 1, backgroundColor: '#141d26', border: '1px solid #222f3e', borderRadius: '12px', padding: '11px 12px', color: '#ffffff', fontSize: '12px', outline: 'none' }}
-            />
-            <button
-              type="submit"
-              disabled={loading || !inputText.trim()}
-              style={{ backgroundColor: '#22c55e', color: '#000000', border: 'none', borderRadius: '12px', width: '42px', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
-            >
-              <Send style={{ width: '16px', height: '16px' }} />
-            </button>
-          </form>
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <div style={{ display: 'flex', justifyContent: 'center', minHeight: '100vh', backgroundColor: '#000000' }}>
-      <div style={{ width: '100%', maxWidth: '420px', backgroundColor: '#0b1118', minHeight: '100vh', padding: '18px 20px', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', borderLeft: '1px solid #141d26', borderRight: '1px solid #141d26' }}>
-        <form onSubmit={handleStartAiChat} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-          {/* Cabeçalho */}
-          <div>
-            <h1 style={{ fontSize: '20px', fontWeight: '900', color: '#ffffff', margin: '0 0 2px 0' }}>
-              Bora montar seu plano, {user.displayName?.split(' ')[0] || 'Atleta'}!
-            </h1>
-            <p style={{ fontSize: '11px', color: '#9ca3af', margin: 0 }}>
-              Personalize medidas, estilo de treino e converse com a IA (com cardio!).
-            </p>
-          </div>
-
-          {/* 1. Objetivo */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-            <label style={{ fontSize: '10px', fontWeight: 'bold', color: '#9ca3af', textTransform: 'uppercase' }}>1. Objetivo principal</label>
-            {goals.map((item) => {
-              const Icon = item.icon;
-              const isSelected = goal === item.id;
-              return (
-                <div
-                  key={item.id}
-                  onClick={() => setGoal(item.id)}
-                  style={{
-                    display: 'flex', alignItems: 'center', gap: '10px', padding: '9px 12px',
-                    backgroundColor: isSelected ? 'rgba(34, 197, 94, 0.12)' : '#141d26',
-                    border: isSelected ? '1px solid #22c55e' : '1px solid #222f3e',
-                    borderRadius: '12px', cursor: 'pointer'
-                  }}
-                >
-                  <div style={{ width: '30px', height: '30px', borderRadius: '8px', backgroundColor: isSelected ? '#22c55e' : '#0b1118', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-                    <Icon style={{ width: '15px', height: '15px', color: isSelected ? '#000000' : '#22c55e' }} />
-                  </div>
-                  <div>
-                    <h4 style={{ fontSize: '12px', fontWeight: '800', color: '#ffffff', margin: 0 }}>{item.title}</h4>
-                    <span style={{ fontSize: '10px', color: '#9ca3af' }}>{item.desc}</span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-
-          {/* 2. Preferência de Equipamentos */}
-          <div>
-            <label style={{ fontSize: '10px', fontWeight: 'bold', color: '#9ca3af', textTransform: 'uppercase', display: 'block', marginBottom: '5px' }}>2. Preferência de aparelhos</label>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px' }}>
+          {/* Botões rápidos por passo */}
+          {step === 'goal' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '4px' }}>
               {[
-                { id: 'maquina', label: 'Mais Máquinas' },
-                { id: 'misto', label: 'Misto (Ideal)' },
-                { id: 'livre', label: 'Mais Peso Livre' }
+                { id: 'hipertrofia', label: 'Ganhar Massa (Hipertrofia)' },
+                { id: 'emagrecimento', label: 'Perder Peso / Definição' },
+                { id: 'condicionamento', label: 'Condicionamento e Saúde' }
               ].map((opt) => (
                 <button
                   key={opt.id}
                   type="button"
-                  onClick={() => setEquipmentPref(opt.id)}
-                  style={{
-                    padding: '8px 6px', borderRadius: '10px', fontWeight: '800', fontSize: '11px', cursor: 'pointer',
-                    backgroundColor: equipmentPref === opt.id ? '#22c55e' : '#141d26',
-                    color: equipmentPref === opt.id ? '#000000' : '#ffffff',
-                    border: equipmentPref === opt.id ? 'none' : '1px solid #222f3e'
-                  }}
+                  onClick={() => handleSelectGoal(opt.id, opt.label)}
+                  style={{ backgroundColor: '#141d26', border: '1px solid #22c55e', color: '#ffffff', fontWeight: '800', fontSize: '12px', padding: '11px', borderRadius: '12px', cursor: 'pointer', textAlign: 'left' }}
                 >
                   {opt.label}
                 </button>
               ))}
             </div>
-          </div>
+          )}
 
-          {/* 3. Medidas */}
-          <div>
-            <label style={{ fontSize: '10px', fontWeight: 'bold', color: '#9ca3af', textTransform: 'uppercase', display: 'block', marginBottom: '5px' }}>3. Suas Medidas</label>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '8px' }}>
-              <div style={{ backgroundColor: '#141d26', border: '1px solid #222f3e', borderRadius: '10px', padding: '7px 10px' }}>
-                <span style={{ fontSize: '8px', color: '#9ca3af', fontWeight: 'bold', textTransform: 'uppercase', display: 'flex', alignItems: 'center', gap: '3px' }}>
-                  <Ruler style={{ width: '9px', height: '9px', color: '#22c55e' }} /> Altura (cm)
-                </span>
-                <input type="number" required min="100" max="250" value={heightCm} onChange={(e) => setHeightCm(e.target.value)} style={{ width: '100%', backgroundColor: 'transparent', border: 'none', color: '#ffffff', fontSize: '15px', fontWeight: '900', outline: 'none' }} />
-              </div>
-
-              <div style={{ backgroundColor: '#141d26', border: '1px solid #222f3e', borderRadius: '10px', padding: '7px 10px' }}>
-                <span style={{ fontSize: '8px', color: '#9ca3af', fontWeight: 'bold', textTransform: 'uppercase', display: 'block' }}>Peso Atual</span>
-                <input type="number" step="0.1" required value={currentWeight} onChange={(e) => setCurrentWeight(e.target.value)} style={{ width: '100%', backgroundColor: 'transparent', border: 'none', color: '#ffffff', fontSize: '15px', fontWeight: '900', outline: 'none' }} />
-              </div>
-
-              <div style={{ backgroundColor: '#141d26', border: '1px solid rgba(34, 197, 94, 0.4)', borderRadius: '10px', padding: '7px 10px' }}>
-                <span style={{ fontSize: '8px', color: '#22c55e', fontWeight: 'bold', textTransform: 'uppercase', display: 'block' }}>Peso Meta</span>
-                <input type="number" step="0.1" required value={targetWeight} onChange={(e) => setTargetWeight(e.target.value)} style={{ width: '100%', backgroundColor: 'transparent', border: 'none', color: '#22c55e', fontSize: '15px', fontWeight: '900', outline: 'none' }} />
-              </div>
-            </div>
-
-            {bodyStatus && (
-              <div style={{ marginTop: '6px', backgroundColor: '#141d26', border: `1px solid ${bodyStatus.color}44`, borderRadius: '10px', padding: '7px 10px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <div>
-                  <span style={{ fontSize: '8px', color: '#9ca3af', display: 'block' }}>Status Atual (IMC {bodyStatus.bmi})</span>
-                  <span style={{ fontSize: '11px', fontWeight: '900', color: bodyStatus.color }}>{bodyStatus.label}</span>
-                </div>
-                <div style={{ textAlign: 'right' }}>
-                  <span style={{ fontSize: '8px', color: '#9ca3af', display: 'block' }}>Faixa Ideal p/ {heightCm}cm</span>
-                  <span style={{ fontSize: '11px', fontWeight: 'bold', color: '#ffffff' }}>{bodyStatus.range}</span>
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* 4. Frequência Semanal */}
-          <div>
-            <label style={{ fontSize: '10px', fontWeight: 'bold', color: '#9ca3af', textTransform: 'uppercase', display: 'block', marginBottom: '5px' }}>4. Dias na semana (Rotação ABC)</label>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px' }}>
-              {[3, 4, 5].map((num) => (
+          {step === 'equipment' && (
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '6px', marginTop: '4px' }}>
+              {[
+                { id: 'maquina', label: 'Mais Máquinas' },
+                { id: 'misto', label: 'Misto (Ideal)' },
+                { id: 'livre', label: 'Peso Livre' }
+              ].map((opt) => (
                 <button
-                  key={num}
+                  key={opt.id}
                   type="button"
-                  onClick={() => setDaysPerWeek(num)}
-                  style={{
-                    padding: '8px', borderRadius: '10px', fontWeight: '900', fontSize: '12px', cursor: 'pointer',
-                    backgroundColor: daysPerWeek === num ? '#22c55e' : '#141d26',
-                    color: daysPerWeek === num ? '#000000' : '#ffffff',
-                    border: daysPerWeek === num ? 'none' : '1px solid #222f3e'
-                  }}
+                  onClick={() => handleSelectEquipment(opt.id, opt.label)}
+                  style={{ backgroundColor: '#141d26', border: '1px solid #22c55e', color: '#ffffff', fontWeight: '800', fontSize: '11px', padding: '10px 6px', borderRadius: '10px', cursor: 'pointer' }}
                 >
-                  {num}x / sem
+                  {opt.label}
                 </button>
               ))}
             </div>
-          </div>
+          )}
 
-          {/* Botões Finais */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '4px' }}>
-            <button
-              type="submit"
-              disabled={loading}
-              style={{ width: '100%', backgroundColor: '#22c55e', color: '#000000', fontWeight: '900', fontSize: '13px', padding: '13px', borderRadius: '12px', border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', boxShadow: '0 4px 16px rgba(34, 197, 94, 0.35)' }}
-            >
-              <Sparkles style={{ width: '16px', height: '16px' }} />
-              <span>CONVERSAR COM A IA E CRIAR</span>
-              <ArrowRight style={{ width: '16px', height: '16px' }} />
-            </button>
+          {step === 'measures' && (
+            <form onSubmit={handleSubmitMeasures} style={{ backgroundColor: '#141d26', border: '1px solid #222f3e', borderRadius: '12px', padding: '10px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '6px' }}>
+                <div>
+                  <span style={{ fontSize: '9px', color: '#9ca3af', display: 'block' }}>Altura (cm)</span>
+                  <input type="number" required value={heightInput} onChange={(e) => setHeightInput(e.target.value)} style={{ width: '100%', backgroundColor: '#0b1118', border: '1px solid #222f3e', borderRadius: '8px', padding: '6px', color: '#fff', fontWeight: 'bold' }} />
+                </div>
+                <div>
+                  <span style={{ fontSize: '9px', color: '#9ca3af', display: 'block' }}>Peso (kg)</span>
+                  <input type="number" step="0.1" required value={weightInput} onChange={(e) => setWeightInput(e.target.value)} style={{ width: '100%', backgroundColor: '#0b1118', border: '1px solid #222f3e', borderRadius: '8px', padding: '6px', color: '#fff', fontWeight: 'bold' }} />
+                </div>
+                <div>
+                  <span style={{ fontSize: '9px', color: '#22c55e', display: 'block' }}>Meta (kg)</span>
+                  <input type="number" step="0.1" required value={targetInput} onChange={(e) => setTargetInput(e.target.value)} style={{ width: '100%', backgroundColor: '#0b1118', border: '1px solid #22c55e55', borderRadius: '8px', padding: '6px', color: '#22c55e', fontWeight: 'bold' }} />
+                </div>
+              </div>
+              <button type="submit" style={{ backgroundColor: '#22c55e', color: '#000', fontWeight: '900', fontSize: '12px', padding: '9px', borderRadius: '10px', border: 'none', cursor: 'pointer' }}>
+                Continuar
+              </button>
+            </form>
+          )}
 
+          {step === 'days' && (
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '8px', marginTop: '4px' }}>
+              {[3, 4, 5].map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => handleSelectDays(d)}
+                  style={{ backgroundColor: '#141d26', border: '1px solid #22c55e', color: '#ffffff', fontWeight: '900', fontSize: '12px', padding: '11px', borderRadius: '10px', cursor: 'pointer' }}
+                >
+                  {d}x / sem
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div ref={chatEndRef} />
+        </div>
+
+        {/* Botão de Aprovar Treino A / B / C */}
+        {isWorkoutStep && pendingWorkout && (
+          <div style={{ padding: '10px 14px', backgroundColor: 'rgba(34, 197, 94, 0.1)', borderTop: '1px solid rgba(34, 197, 94, 0.35)' }}>
             <button
               type="button"
-              disabled={loading}
-              onClick={() => onChooseManual(getProfilePayload())}
-              style={{ width: '100%', backgroundColor: '#141d26', color: '#ffffff', fontWeight: '800', fontSize: '12px', padding: '11px', borderRadius: '12px', border: '1px solid #222f3e', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}
+              disabled={loading || saving}
+              onClick={handleApproveCurrentWorkout}
+              style={{ width: '100%', backgroundColor: '#22c55e', color: '#000000', fontWeight: '900', fontSize: '12px', padding: '12px', borderRadius: '12px', border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
             >
-              <Wrench style={{ width: '15px', height: '15px', color: '#22c55e' }} />
-              <span>MONTAR MEU PRÓPRIO TREINO</span>
+              <CheckCircle2 style={{ width: '16px', height: '16px' }} />
+              <span>
+                {saving
+                  ? 'SALVANDO NO SUPABASE...'
+                  : step === 'workout_A'
+                  ? 'APROVAR TREINO A → IR PARA B'
+                  : step === 'workout_B'
+                  ? 'APROVAR TREINO B → IR PARA C'
+                  : 'APROVAR TUDO E SALVAR FICHA'}
+              </span>
             </button>
           </div>
-        </form>
+        )}
+
+        {/* Campo de texto para pedir troca de aparelho */}
+        {isWorkoutStep && (
+          <form onSubmit={handleSendText} style={{ padding: '10px 14px', borderTop: '1px solid #141d26', display: 'flex', gap: '8px', backgroundColor: '#0f1721' }}>
+            <input
+              type="text"
+              value={inputText}
+              onChange={(e) => setInputText(e.target.value)}
+              placeholder="Ex: Não tenho esse aparelho, troca..."
+              style={{ flex: 1, backgroundColor: '#141d26', border: '1px solid #222f3e', borderRadius: '12px', padding: '10px 12px', color: '#ffffff', fontSize: '12px', outline: 'none' }}
+            />
+            <button
+              type="submit"
+              disabled={loading || !inputText.trim()}
+              style={{ backgroundColor: '#22c55e', color: '#000000', border: 'none', borderRadius: '12px', width: '40px', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
+            >
+              <Send style={{ width: '16px', height: '16px' }} />
+            </button>
+          </form>
+        )}
       </div>
     </div>
   );

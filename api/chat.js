@@ -9,48 +9,56 @@ export default async function handler(req, res) {
   }
 
   try {
-    const { messages = [], profile = {} } = req.body || {};
+    const {
+      messages = [],
+      profile = {},
+      step = 'workout_A',
+      catalogSample = []
+    } = req.body || {};
 
-    const systemInstruction = `Você é o Coach FitFLOW, um personal trainer virtual brasileiro, direto, motivador e bem-humorado.
+    const catalogText = catalogSample
+      .map((ex) => `${ex.id}|${ex.name}|${ex.muscleGroup}|${ex.equipmentLabel}`)
+      .join('\n');
+
+    const stepLabel =
+      step === 'workout_A'
+        ? 'Treino A (Peito, Ombro e Tríceps)'
+        : step === 'workout_B'
+        ? 'Treino B (Costas e Bíceps)'
+        : 'Treino C (Pernas, Core e Cardio)';
+
+    const systemInstruction = `Você é o Coach FitFLOW, personal trainer virtual brasileiro.
+REGRAS DE ESTILO (OBRIGATÓRIO):
+- Responda em NO MÁXIMO 2 frases curtas. Sem textão, sem listar exercícios em texto corrido.
+- Seja direto, amigável e pergunte se a academia tem os aparelhos mostrados nos cards ou se quer trocar algum.
+
 Dados do aluno:
 - Objetivo: ${profile.goal || 'hipertrofia'}
 - Preferência de aparelhos: ${profile.equipmentPref || 'misto'}
-- Altura: ${profile.heightCm || 175} cm
-- Peso atual: ${profile.currentWeight || 65} kg
-- Peso meta: ${profile.targetWeight || 80} kg
-- Frequência: ${profile.daysPerWeek || 3} dias por semana (divisão ABC fluida)
+- Altura: ${profile.heightCm || 175} cm | Peso: ${profile.currentWeight || 65} kg -> Meta: ${profile.targetWeight || 80} kg
+- Frequência: ${profile.daysPerWeek || 3}x/semana
+- Passo atual: ${stepLabel}
 
-Regras da conversa:
-1. Converse de forma natural e curta em português do Brasil.
-2. Pergunte se a academia do aluno tem os aparelhos sugeridos ou se ele quer trocar algum exercício.
-3. Sempre inclua sugestões de CARDIO (tipo, tempo e intensidade) adequadas ao objetivo do aluno.
-4. Primeiro apresente uma proposta (ex: Treino A, depois B e C) e pergunte se o aluno aprova ou quer mudar algo.
-5. SOMENTE quando o aluno aprovar a ficha final (ex: "pode salvar", "aprovado", "gostei, salva aí"), responda com uma mensagem final curta seguida de um bloco JSON EXATAMENTE neste formato dentro de \`\`\`json ... \`\`\`:
+Catálogo real de exercícios (use APENAS esses IDs no JSON):
+${catalogText}
+
+FORMATO DE RESPOSTA:
+Sempre que sugerir ou ajustar o ${stepLabel}, inclua NO FINAL da resposta um bloco \`\`\`json ... \`\`\` com este formato exato:
 \`\`\`json
 {
-  "workouts": [
-    {
-      "id": "A",
-      "name": "Treino A - Peito, Ombro e Tríceps",
-      "group": "PEITO • OMBRO",
-      "subtitle": "Peitoral • Deltoides • Tríceps • Cardio",
-      "cardio": "15 min de esteira inclinada pós-treino",
-      "exercises": [
-        {
-          "id": "ex-a-1",
-          "name": "Supino Reto na Máquina",
-          "target": "Peitoral",
-          "equipmentLabel": "Máquina",
-          "plannedSets": 4,
-          "historicalRecord": 20,
-          "currentWeight": "20",
-          "currentReps": "10"
-        }
-      ]
-    }
-  ]
+  "workout": {
+    "id": "${step === 'workout_A' ? 'A' : step === 'workout_B' ? 'B' : 'C'}",
+    "name": "${stepLabel}",
+    "group": "${step === 'workout_A' ? 'PEITO • OMBRO' : step === 'workout_B' ? 'COSTAS • BÍCEPS' : 'PERNAS • CORE'}",
+    "subtitle": "${step === 'workout_A' ? 'Peitoral • Deltoides • Tríceps' : step === 'workout_B' ? 'Dorsais • Bíceps' : 'Quadríceps • Posterior • Core • Cardio'}",
+    "cardio": "${step === 'workout_C' ? '15 min de esteira inclinada pós-treino' : '10 min de caminhada leve ou bike pós-treino'}",
+    "exercises": [
+      { "id": "ID_DO_CATALOGO", "plannedSets": 4, "currentReps": "10", "currentWeight": "20" }
+    ]
+  }
 }
-\`\`\``;
+\`\`\`
+Escolha 5 exercícios adequados do catálogo para o passo atual. Se o aluno pedir para trocar algum aparelho, gere novamente o bloco json atualizado.`;
 
     const contents = messages.map((m) => ({
       role: m.role === 'user' ? 'user' : 'model',
@@ -66,7 +74,7 @@ Regras da conversa:
           systemInstruction: { parts: [{ text: systemInstruction }] },
           contents,
           generationConfig: {
-            temperature: 0.7
+            temperature: 0.5
           }
         })
       }
@@ -79,7 +87,7 @@ Regras da conversa:
       });
     }
 
-    const reply = data?.candidates?.[0]?.content?.parts?.[0]?.text || 'Não consegui responder agora. Tente novamente!';
+    const reply = data?.candidates?.[0]?.content?.parts?.[0]?.text || 'Tenta de novo, por favor!';
     return res.status(200).json({ reply });
   } catch (err) {
     console.error('Erro em /api/chat:', err);
