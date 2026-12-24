@@ -579,9 +579,9 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
 
   const isWorkoutStep = step.startsWith('workout_');
 
-  return (
-    <div style={{ display: 'flex', justifyContent: 'center', minHeight: '100vh', backgroundColor: '#000000' }}>
-      <div style={{ width: '100%', maxWidth: '420px', backgroundColor: '#0b1118', minHeight: '100vh', display: 'flex', flexDirection: 'column', borderLeft: '1px solid #141d26', borderRight: '1px solid #141d26' }}>
+    return (
+    <div style={{ display: 'flex', justifyContent: 'center', height: '100dvh', overflow: 'hidden', backgroundColor: '#000000' }}>
+      <div style={{ width: '100%', maxWidth: '420px', backgroundColor: '#0b1118', height: '100dvh', display: 'flex', flexDirection: 'column', borderLeft: '1px solid #141d26', borderRight: '1px solid #141d26' }}>
         {/* Header */}
         <div style={{ padding: '12px 14px', borderBottom: '1px solid #141d26', display: 'flex', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#0f1721' }}>
           <div>

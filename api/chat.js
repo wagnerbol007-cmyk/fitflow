@@ -3,9 +3,9 @@ export default async function handler(req, res) {
     return res.status(405).json({ error: 'Método não permitido' });
   }
 
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = process.env.GROQ_API_KEY;
   if (!apiKey) {
-    return res.status(500).json({ error: 'GEMINI_API_KEY não configurada na Vercel.' });
+    return res.status(500).json({ error: 'GROQ_API_KEY não configurada na Vercel.' });
   }
 
   try {
@@ -22,6 +22,7 @@ export default async function handler(req, res) {
       .map((ex) => `${ex.id}|${ex.name}|${ex.muscleGroup}|${ex.equipmentLabel}`)
       .join('\n');
 
+    const stepId = step === 'workout_B' ? 'B' : step === 'workout_C' ? 'C' : 'A';
     const stepLabel =
       step === 'workout_A'
         ? 'Treino A (Peito, Ombro e Tríceps)'
@@ -31,20 +32,13 @@ export default async function handler(req, res) {
 
     const currentWorkoutText = currentWorkout?.exercises?.length
       ? JSON.stringify(
-          {
-            id: currentWorkout.id,
-            name: currentWorkout.name,
-            cardio: currentWorkout.cardio,
-            exercises: currentWorkout.exercises.map((e, i) => ({
-              ordem: i + 1,
-              id: e.catalogId || e.id,
-              name: e.name,
-              plannedSets: e.plannedSets,
-              currentReps: e.currentReps
-            }))
-          },
-          null,
-          2
+          currentWorkout.exercises.map((e, i) => ({
+            ordem: i + 1,
+            id: e.catalogId || e.id,
+            name: e.name,
+            plannedSets: e.plannedSets,
+            currentReps: e.currentReps
+          }))
         )
       : 'Nenhum treino gerado ainda para este passo.';
 
@@ -53,12 +47,11 @@ export default async function handler(req, res) {
         ? pausedExercises.map((e) => `- ${e.name} (ID: ${e.id})`).join('\n')
         : 'Nenhum ainda.';
 
-    const systemInstruction = `Você é o Coach FitFLOW, um personal trainer brasileiro acolhedor, humano, calmo e muito atento.
+    const systemInstruction = `Você é o Coach FitFLOW, um personal trainer brasileiro acolhedor, humano e atento.
 
 PERSONALIDADE:
-- Fale como um personal real no WhatsApp: acolhedor, sem exageros nem gírias forçadas.
-- Respostas curtas e claras (2 a 4 frases).
-- Nunca altere a frequência semanal (${profile.daysPerWeek || 3}x/semana) se o aluno não pedir explicitamente. Se o aluno disser "adiciona mais um treino/exercício", ele quer ADICIONAR MAIS UM EXERCÍCIO na lista atual.
+- Fale como um personal real no WhatsApp: acolhedor, direto e claro (2 a 4 frases no campo "reply").
+- Nunca altere a frequência semanal (${profile.daysPerWeek || 3}x/semana) se o aluno não pedir explicitamente.
 
 Dados do aluno:
 - Objetivo: ${profile.goal || 'hipertrofia'}
@@ -70,67 +63,72 @@ Dados do aluno:
 TREINO ATUAL NA TELA DO ALUNO:
 ${currentWorkoutText}
 
-EXERCÍCIOS QUE O ALUNO JÁ RECUSOU ANTERIORMENTE (EM PAUSA):
+EXERCÍCIOS EM PAUSA (RECUSADOS ANTERIORMENTE):
 ${pausedText}
 
-Catálogo real de exercícios disponíveis (use APENAS esses IDs no JSON):
+Catálogo real de exercícios disponíveis (use APENAS esses IDs exatos):
 ${catalogText}
 
 REGRAS OBRIGATÓRIAS:
-1. PROIBIDO DUPLICAR: Nunca coloque dois exercícios com o mesmo "id" ou mesmo "name" na mesma lista.
-2. EXERCÍCIOS EM PAUSA:
-   - Quando o aluno ACABAR de recusar ou pedir para trocar um exercício na lista atual, NÃO coloque ele de volta na mesma resposta. Escolha outro exercício diferente do catálogo.
-   - Se em uma nova ficha ou mais para frente você achar que um exercício em pausa faz sentido para a evolução dele, NÃO coloque direto nos cards sem avisar: pergunte antes no texto: "Olha, esse exercício você preferiu evitar antes. Hoje você já se sente mais apto a fazer ele? Podemos incluí-lo na lista?"
-3. Cada treino (A, B e C) deve ter NO MÍNIMO 6 exercícios distintos (entre 6 e 7 exercícios, todos com IDs diferentes). Nunca envie menos de 6 exercícios na lista.
-4. Quando o aluno pedir para TROCAR, ADICIONAR ou REMOVER exercício, faça a alteração IMEDIATAMENTE e devolva o bloco \`\`\`json ... \`\`\` COMPLETO com a lista atualizada.
-5. Se o aluno estiver apenas tirando uma dúvida ou conversando sobre experiência na academia, responda de forma acolhedora e natural em texto (sem reenviar JSON à toa).
+1. PROIBIDO DUPLICAR: Nunca repita o mesmo "id" na lista.
+2. MÍNIMO 6 EXERCÍCIOS: Sempre envie entre 6 e 7 exercícios distintos no campo "workout.exercises".
+3. RESPEITE O GRUPO DO TREINO: No Treino A use apenas Peito, Ombros e Tríceps (nunca bíceps). No Treino B use apenas Costas e Bíceps (nunca tríceps). No Treino C use Pernas, Core e Cardio.
+4. EXERCÍCIOS EM PAUSA: Não coloque um exercício recém-recusado de volta na mesma troca.
+5. Se o aluno pedir para trocar, adicionar, remover ou reordenar, aplique a mudança diretamente em "workout.exercises".
 
-FORMATO DO JSON (quando criar ou alterar o treino):
-\`\`\`json
+FORMATO DE SAÍDA (OBRIGATÓRIO JSON PURO):
 {
+  "reply": "Sua mensagem curta e humana para o aluno",
   "workout": {
-    "id": "${step === 'workout_A' ? 'A' : step === 'workout_B' ? 'B' : 'C'}",
+    "id": "${stepId}",
     "name": "${stepLabel}",
-    "group": "${step === 'workout_A' ? 'PEITO • OMBRO' : step === 'workout_B' ? 'COSTAS • BÍCEPS' : 'PERNAS • CORE'}",
-    "subtitle": "${step === 'workout_A' ? 'Peitoral • Deltoides • Tríceps' : step === 'workout_B' ? 'Dorsais • Bíceps' : 'Quadríceps • Posterior • Core • Cardio'}",
-    "cardio": "${step === 'workout_C' ? '15 min de esteira inclinada pós-treino' : '10 min de caminhada leve ou bike pós-treino'}",
+    "group": "${stepId === 'A' ? 'PEITO • OMBRO' : stepId === 'B' ? 'COSTAS • BÍCEPS' : 'PERNAS • CORE'}",
+    "subtitle": "${stepId === 'A' ? 'Peitoral • Deltoides • Tríceps' : stepId === 'B' ? 'Dorsais • Bíceps' : 'Quadríceps • Posterior • Core • Cardio'}",
+    "cardio": "${stepId === 'C' ? '15 min de esteira inclinada pós-treino' : '10 min de caminhada leve ou bike pós-treino'}",
     "exercises": [
       { "id": "ID_EXATO_DO_CATALOGO", "plannedSets": 4, "currentReps": "10", "currentWeight": "20" }
     ]
   }
-}
-\`\`\``;
+}`;
 
-    const contents = messages.map((m) => ({
-      role: m.role === 'user' ? 'user' : 'model',
-      parts: [{ text: m.text }]
-    }));
+    const formattedMessages = [
+      { role: 'system', content: systemInstruction },
+      ...messages.map((m) => ({
+        role: m.role === 'user' ? 'user' : 'assistant',
+        content: m.text
+      }))
+    ];
 
-    const url = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=' + apiKey;
-
-    const response = await fetch(url, {
+    const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer ' + apiKey
+      },
       body: JSON.stringify({
-        systemInstruction: { parts: [{ text: systemInstruction }] },
-        contents,
-        generationConfig: {
-          temperature: 0.5
-        }
+        model: 'llama-3.3-70b-versatile',
+        messages: formattedMessages,
+        temperature: 0.4,
+        response_format: { type: 'json_object' }
       })
     });
 
     const data = await response.json();
     if (!response.ok) {
       return res.status(response.status).json({
-        error: data?.error?.message || 'Erro ao chamar a API do Gemini.'
+        error: data?.error?.message || 'Erro ao chamar a API do Groq.'
       });
     }
 
-    const reply = data?.candidates?.[0]?.content?.parts?.[0]?.text || 'Tenta de novo, por favor!';
-    return res.status(200).json({ reply });
+    const rawContent = data?.choices?.[0]?.message?.content || '{}';
+    const parsed = JSON.parse(rawContent);
+
+    return res.status(200).json({
+      reply: parsed.reply || 'Dá uma olhada nos aparelhos abaixo!',
+      workout: parsed.workout || null
+    });
   } catch (err) {
-    console.error('Erro em /api/chat:', err);
+    console.error('Erro em /api/chat (Groq):', err);
     return res.status(500).json({ error: 'Erro interno no servidor de IA.' });
   }
 }
