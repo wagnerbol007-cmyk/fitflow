@@ -21,12 +21,13 @@ export default function AuthScreen() {
     setLoading(true);
     try {
       if (isRegistering) {
-        await registerWithEmail(name, email, password);
+        // Ordem corrigida: (email, password, name)
+        await registerWithEmail(email.trim(), password, name.trim());
       } else {
-        await loginWithEmail(email, password);
+        await loginWithEmail(email.trim(), password);
       }
     } catch (err) {
-      setError('Verifique seu e-mail e senha (mínimo 6 caracteres).');
+      setError(err?.message || 'Verifique seu e-mail e senha (mínimo 6 caracteres).');
     } finally {
       setLoading(false);
     }
@@ -38,7 +39,7 @@ export default function AuthScreen() {
     try {
       await providerFn();
     } catch (err) {
-      setError('Não foi possível conectar com a conta selecionada.');
+      setError(err?.message || 'Não foi possível conectar com a conta selecionada.');
     } finally {
       setLoading(false);
     }
