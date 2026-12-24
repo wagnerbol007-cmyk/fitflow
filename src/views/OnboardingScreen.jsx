@@ -20,7 +20,7 @@ const TARGETS_BY_STEP = {
 };
 
 function extractWorkoutJson(text) {
-  const match = text.match(/```json\s*([\s\S]*?)```/i);
+  const match = (text || '').match(/```json\s*([\s\S]*?)```/i);
   if (!match) return null;
   try {
     const parsed = JSON.parse(match[1].trim());
@@ -95,7 +95,6 @@ function hydrateWorkout(rawWorkout, catalog, pausedExercises = []) {
     const cleanName = (item.name || '').toLowerCase().trim();
     let found = byId.get(cleanId) || (cleanName ? byName.get(cleanName) : null);
 
-    // Tentativa extra: busca parcial pelo nome caso a IA abrevie ou mude algo pequeno
     if (!found && cleanName) {
       found = catalog.find(
         (ex) => (ex.name || '').toLowerCase().includes(cleanName)
@@ -143,7 +142,6 @@ function hydrateWorkout(rawWorkout, catalog, pausedExercises = []) {
         ? ['Pernas', 'Core']
         : ['Peito', 'Ombros', 'Braços'];
 
-    // Tentativa 1: por target exato
     for (const ex of catalog) {
       if (exercises.length >= 6) break;
       const t = (ex.target || '').toLowerCase().trim();
@@ -169,7 +167,6 @@ function hydrateWorkout(rawWorkout, catalog, pausedExercises = []) {
       });
     }
 
-    // Tentativa 2 (plano B): por muscleGroup
     if (exercises.length < 6) {
       for (const ex of catalog) {
         if (exercises.length >= 6) break;
@@ -202,7 +199,6 @@ function hydrateWorkout(rawWorkout, catalog, pausedExercises = []) {
     exercises
   };
 }
-
 
 export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
   const firstName = user?.displayName?.split(' ')[0] || 'Atleta';
@@ -333,7 +329,7 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
       if (!response.ok) throw new Error(data.error || 'Erro ao conectar com a IA');
 
       const rawReply = data.reply || '';
-      const rawWorkout = extractWorkoutJson(rawReply);
+      const rawWorkout = data.workout || extractWorkoutJson(rawReply);
       const hydrated = rawWorkout ? hydrateWorkout(rawWorkout, fullCatalog, activePaused) : null;
 
       if (hydrated) {
