@@ -19,7 +19,7 @@ export default async function handler(req, res) {
     } = req.body || {};
 
     const catalogText = catalogSample
-      .map((ex) => `${ex.id}|${ex.name}|${ex.muscleGroup}|${ex.equipmentLabel}`)
+      .map((ex) => `${ex.id}|${ex.name}|${ex.target}|${ex.equipmentLabel}`)
       .join('\n');
 
     const stepId = step === 'workout_B' ? 'B' : step === 'workout_C' ? 'C' : 'A';
@@ -34,11 +34,14 @@ export default async function handler(req, res) {
       ? JSON.stringify(
           currentWorkout.exercises.map((e, i) => ({
             ordem: i + 1,
-            id: e.catalogId || e.id,
+            id: String(e.catalogId || e.id),
             name: e.name,
+            target: e.target,
             plannedSets: e.plannedSets,
             currentReps: e.currentReps
-          }))
+          })),
+          null,
+          2
         )
       : 'Nenhum treino gerado ainda para este passo.';
 
@@ -47,15 +50,13 @@ export default async function handler(req, res) {
         ? pausedExercises.map((e) => `- ${e.name} (ID: ${e.id})`).join('\n')
         : 'Nenhum ainda.';
 
-    const systemInstruction = `Você é o Coach FitFLOW, um personal trainer brasileiro acolhedor, humano e atento.
+    const systemInstruction = `Você é o Coach FitFLOW, um personal trainer brasileiro acolhedor, direto e muito atento.
 
-PERSONALIDADE:
-- Fale como um personal real no WhatsApp: acolhedor, direto e claro (2 a 4 frases no campo "reply").
-- Nunca altere a frequência semanal (${profile.daysPerWeek || 3}x/semana) se o aluno não pedir explicitamente.
+Fale de forma natural e curta no campo "reply" (2 a 3 frases, sem markdown pesado, pois será lido em voz alta).
 
-Dados do aluno:
+DADOS DO ALUNO:
 - Objetivo: ${profile.goal || 'hipertrofia'}
-- Preferência de aparelhos: ${profile.equipmentPref || 'misto'}
+- Preferência: ${profile.equipmentPref || 'misto'}
 - Altura: ${profile.heightCm || 175} cm | Peso: ${profile.currentWeight || 65} kg -> Meta: ${profile.targetWeight || 80} kg
 - Frequência: ${profile.daysPerWeek || 3}x/semana
 - Passo atual: ${stepLabel}
@@ -63,26 +64,28 @@ Dados do aluno:
 TREINO ATUAL NA TELA DO ALUNO:
 ${currentWorkoutText}
 
-EXERCÍCIOS EM PAUSA (RECUSADOS ANTERIORMENTE):
+EXERCÍCIOS EM PAUSA (RECUSADOS):
 ${pausedText}
 
-Catálogo real de exercícios disponíveis (use APENAS esses IDs exatos):
+CATÁLOGO DISPONÍVEL (use APENAS estes IDs exatos):
 ${catalogText}
 
-REGRAS OBRIGATÓRIAS:
-1. PROIBIDO DUPLICAR: Nunca repita o mesmo "id" na lista.
-2. MÍNIMO 6 EXERCÍCIOS: Sempre envie entre 6 e 7 exercícios distintos no campo "workout.exercises".
-3. RESPEITE O GRUPO DO TREINO: No Treino A use apenas Peito, Ombros e Tríceps (nunca bíceps). No Treino B use apenas Costas e Bíceps (nunca tríceps). No Treino C use Pernas, Core e Cardio.
-4. EXERCÍCIOS EM PAUSA: Não coloque um exercício recém-recusado de volta na mesma troca.
-5. Se o aluno pedir para trocar, adicionar, remover ou reordenar, aplique a mudança diretamente em "workout.exercises".
+REGRAS ESTRITAS:
+1. NUNCA invente IDs que não estão no catálogo acima. Copie o ID exatamente como aparece antes da primeira barra "|".
+2. NUNCA repita o mesmo ID na lista.
+3. SE JÁ EXISTE UM TREINO ATUAL:
+   - Se o aluno pedir para TROCAR um exercício, mantenha todos os outros iguais e substitua SOMENTE o exercício pedido.
+   - Se o aluno pedir para REORDENAR (ex.: intercalar músculos), mantenha os mesmos IDs e apenas mude a ordem deles no array "exercises".
+   - Nunca remova um exercício que o aluno não pediu para remover.
+4. SE FOR A PRIMEIRA VEZ NO PASSO (nenhum treino atual): crie entre 6 e 7 exercícios distintos respeitando o grupo do treino.
+5. Responda SOMENTE um JSON puro e válido, sem texto fora das chaves { }:
 
-FORMATO DE SAÍDA (OBRIGATÓRIO JSON PURO):
 {
   "reply": "Sua mensagem curta e humana para o aluno",
   "workout": {
     "id": "${stepId}",
     "name": "${stepLabel}",
-    "group": "${stepId === 'A' ? 'PEITO • OMBRO' : stepId === 'B' ? 'COSTAS • BÍCEPS' : 'PERNAS • CORE'}",
+    "group": "${stepId === 'A' ? 'PEITO • OMBRO • TRÍCEPS' : stepId === 'B' ? 'COSTAS • BÍCEPS' : 'PERNAS • CORE'}",
     "subtitle": "${stepId === 'A' ? 'Peitoral • Deltoides • Tríceps' : stepId === 'B' ? 'Dorsais • Bíceps' : 'Quadríceps • Posterior • Core • Cardio'}",
     "cardio": "${stepId === 'C' ? '15 min de esteira inclinada pós-treino' : '10 min de caminhada leve ou bike pós-treino'}",
     "exercises": [
@@ -120,8 +123,6 @@ FORMATO DE SAÍDA (OBRIGATÓRIO JSON PURO):
     }
 
     const rawContent = (data?.choices?.[0]?.message?.content || '').trim();
-
-    // Remove possíveis blocos ```json ... ``` e pega apenas o trecho entre { e }
     const cleaned = rawContent
       .replace(/```json/gi, '')
       .replace(/```/g, '')
@@ -138,14 +139,19 @@ FORMATO DE SAÍDA (OBRIGATÓRIO JSON PURO):
     try {
       parsed = JSON.parse(jsonString);
     } catch (parseErr) {
-      console.warn('Falha ao parsear JSON do Groq, devolvendo texto:', parseErr);
+      console.warn('Falha ao parsear JSON do Groq:', parseErr);
       return res.status(200).json({
-        reply: cleaned || 'Tenta reformular o pedido, por favor!',
+        reply: cleaned || 'Não consegui montar a resposta agora. Tenta falar de outro jeito?',
         workout: null
       });
     }
 
     return res.status(200).json({
-      reply: parsed.reply || 'Dá uma olhada nos aparelhos abaixo!',
+      reply: parsed.reply || 'Pronto, dá uma olhada como ficou!',
       workout: parsed.workout || null
     });
+  } catch (err) {
+    console.error('Erro em /api/chat (Groq):', err);
+    return res.status(500).json({ error: 'Erro interno no servidor de IA.' });
+  }
+}

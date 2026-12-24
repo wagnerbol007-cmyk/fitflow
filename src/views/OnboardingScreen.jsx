@@ -1,9 +1,20 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Sparkles, Send, CheckCircle2, Wrench, RotateCcw, RefreshCw } from 'lucide-react';
+import {
+  Sparkles,
+  Send,
+  CheckCircle2,
+  Wrench,
+  RotateCcw,
+  RefreshCw,
+  Mic,
+  MicOff,
+  Volume2,
+  VolumeX
+} from 'lucide-react';
 import { fetchFullExerciseCatalog } from '../data/exerciseCatalog';
 import { saveInitialPlan } from '../services/workoutService';
 
-const DRAFT_KEY = 'fitflow_onboarding_draft_v2';
+const DRAFT_KEY = 'fitflow_onboarding_draft_v3';
 
 const TARGETS_BY_STEP = {
   workout_A: ['Peitoral', 'Deltoides (Ombros)', 'Tríceps'],
@@ -18,24 +29,6 @@ const TARGETS_BY_STEP = {
     'Abdômen'
   ]
 };
-
-function extractWorkoutJson(text) {
-  const match = (text || '').match(/```json\s*([\s\S]*?)```/i);
-  if (!match) return null;
-  try {
-    const parsed = JSON.parse(match[1].trim());
-    if (parsed?.workout && Array.isArray(parsed.workout.exercises)) {
-      return parsed.workout;
-    }
-  } catch (e) {
-    console.warn('JSON inválido:', e);
-  }
-  return null;
-}
-
-function cleanText(text) {
-  return (text || '').replace(/```json[\s\S]*?```/gi, '').trim();
-}
 
 function buildCompactSample(catalog, step, equipmentPref, pausedExercises = []) {
   const pausedIds = new Set(pausedExercises.map((e) => String(e.id)));
@@ -68,9 +61,9 @@ function buildCompactSample(catalog, step, equipmentPref, pausedExercises = []) 
       if (seen.has(ex.id)) continue;
       seen.add(ex.id);
       result.push({
-        id: ex.id,
+        id: String(ex.id),
         name: ex.name,
-        muscleGroup: ex.target || ex.muscleGroup,
+        target: ex.target || ex.muscleGroup,
         equipmentLabel: ex.equipmentLabel
       });
       added++;
@@ -80,35 +73,24 @@ function buildCompactSample(catalog, step, equipmentPref, pausedExercises = []) 
   return result;
 }
 
-function hydrateWorkout(rawWorkout, catalog, pausedExercises = []) {
+// Traduz SOMENTE o que a IA decidiu — sem adicionar nem remover nada por conta própria
+function hydrateWorkoutStrict(rawWorkout, catalog) {
   const byId = new Map(catalog.map((ex) => [String(ex.id).trim(), ex]));
   const byName = new Map(
     catalog.map((ex) => [(ex.name || '').toLowerCase().trim(), ex])
   );
-  const pausedIds = new Set(pausedExercises.map((e) => String(e.id)));
   const seenIds = new Set();
-  const seenNames = new Set();
-
   const exercises = [];
+
   (rawWorkout.exercises || []).forEach((item, idx) => {
     const cleanId = String(item.id || '').trim();
     const cleanName = (item.name || '').toLowerCase().trim();
-    let found = byId.get(cleanId) || (cleanName ? byName.get(cleanName) : null);
-
-    if (!found && cleanName) {
-      found = catalog.find(
-        (ex) => (ex.name || '').toLowerCase().includes(cleanName)
-      );
-    }
-
+    const found = byId.get(cleanId) || (cleanName ? byName.get(cleanName) : null);
     if (!found) return;
 
     const uniqueKey = String(found.id);
-    const nameKey = (found.name || '').toLowerCase().trim();
-    if (seenIds.has(uniqueKey) || (nameKey && seenNames.has(nameKey))) return;
-
+    if (seenIds.has(uniqueKey)) return;
     seenIds.add(uniqueKey);
-    if (nameKey) seenNames.add(nameKey);
 
     exercises.push({
       id: `${found.id}-${idx}`,
@@ -124,70 +106,6 @@ function hydrateWorkout(rawWorkout, catalog, pausedExercises = []) {
       currentReps: String(item.currentReps || '10')
     });
   });
-
-  // Garante no mínimo 6 exercícios reais e diferentes, RESPEITANDO estritamente os targets do treino
-  // (nunca usa 'Braços' genérico para não entrar Rosca Scott/Bíceps no Treino A)
-  if (exercises.length < 6 && catalog.length > 0) {
-    const stepKey =
-      rawWorkout.id === 'B'
-        ? 'workout_B'
-        : rawWorkout.id === 'C'
-        ? 'workout_C'
-        : 'workout_A';
-    const allowedTargets = TARGETS_BY_STEP[stepKey] || TARGETS_BY_STEP.workout_A;
-
-    for (const ex of catalog) {
-      if (exercises.length >= 6) break;
-      const t = (ex.target || '').toLowerCase().trim();
-      if (!allowedTargets.some((at) => at.toLowerCase().trim() === t)) continue;
-      if (pausedIds.has(String(ex.id))) continue;
-      const nameKey = (ex.name || '').toLowerCase().trim();
-      if (seenIds.has(String(ex.id)) || (nameKey && seenNames.has(nameKey))) continue;
-
-      seenIds.add(String(ex.id));
-      if (nameKey) seenNames.add(nameKey);
-      exercises.push({
-        id: `${ex.id}-${exercises.length}`,
-        catalogId: ex.id,
-        name: ex.name,
-        target: ex.target,
-        equipmentLabel: ex.equipmentLabel,
-        gifUrl: ex.gifUrl,
-        images: ex.images,
-        plannedSets: 3,
-        historicalRecord: 20,
-        currentWeight: '20',
-        currentReps: '12'
-      });
-    }
-  }
-
-    if (exercises.length < 6) {
-      for (const ex of catalog) {
-        if (exercises.length >= 6) break;
-        if (!fallbackGroups.includes(ex.muscleGroup)) continue;
-        if (pausedIds.has(String(ex.id))) continue;
-        const nameKey = (ex.name || '').toLowerCase().trim();
-        if (seenIds.has(String(ex.id)) || (nameKey && seenNames.has(nameKey))) continue;
-
-        seenIds.add(String(ex.id));
-        if (nameKey) seenNames.add(nameKey);
-        exercises.push({
-          id: `${ex.id}-${exercises.length}`,
-          catalogId: ex.id,
-          name: ex.name,
-          target: ex.target,
-          equipmentLabel: ex.equipmentLabel,
-          gifUrl: ex.gifUrl,
-          images: ex.images,
-          plannedSets: 3,
-          historicalRecord: 20,
-          currentWeight: '20',
-          currentReps: '12'
-        });
-      }
-    }
-  }
 
   return {
     ...rawWorkout,
@@ -226,7 +144,7 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
     saved?.messages || [
       {
         role: 'model',
-        text: `Fala, ${firstName}! Sou seu Coach FitFLOW. Vamos montar sua ficha passo a passo. Qual é o seu objetivo principal?`
+        text: `Fala, ${firstName}! Sou seu Coach FitFLOW. Qual é o seu objetivo principal?`
       }
     ]
   );
@@ -246,6 +164,11 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
   const [inputText, setInputText] = useState('');
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+
+  // Voz: microfone (fala -> texto) e alto-falante (IA fala em voz alta)
+  const [isListening, setIsListening] = useState(false);
+  const [voiceEnabled, setVoiceEnabled] = useState(true);
+  const recognitionRef = useRef(null);
   const chatEndRef = useRef(null);
 
   useEffect(() => {
@@ -274,11 +197,62 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, loading, pendingWorkout, step]);
 
+  const speakText = (text) => {
+    if (!voiceEnabled || typeof window === 'undefined' || !window.speechSynthesis) return;
+    try {
+      window.speechSynthesis.cancel();
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.lang = 'pt-BR';
+      utterance.rate = 1.05;
+      window.speechSynthesis.speak(utterance);
+    } catch (e) {}
+  };
+
+  const toggleMicrophone = () => {
+    const SpeechRecognition =
+      typeof window !== 'undefined' &&
+      (window.SpeechRecognition || window.webkitSpeechRecognition);
+
+    if (!SpeechRecognition) {
+      alert('Seu navegador não suporta ditado por voz. Tente usar o Chrome no celular.');
+      return;
+    }
+
+    if (isListening && recognitionRef.current) {
+      recognitionRef.current.stop();
+      setIsListening(false);
+      return;
+    }
+
+    const recognition = new SpeechRecognition();
+    recognition.lang = 'pt-BR';
+    recognition.interimResults = false;
+    recognition.maxAlternatives = 1;
+
+    recognition.onstart = () => setIsListening(true);
+    recognition.onend = () => setIsListening(false);
+    recognition.onerror = () => setIsListening(false);
+
+    recognition.onresult = (event) => {
+      const transcript = event.results?.[0]?.[0]?.transcript || '';
+      if (transcript.trim()) {
+        setInputText((prev) => (prev ? `${prev} ${transcript}` : transcript));
+      }
+    };
+
+    recognitionRef.current = recognition;
+    recognition.start();
+  };
+
   const resetDraft = () => {
+    if (typeof window !== 'undefined' && window.speechSynthesis) {
+      window.speechSynthesis.cancel();
+    }
     localStorage.removeItem(DRAFT_KEY);
     setStep('goal');
     setSavedWorkouts([]);
     setPendingWorkout(null);
+    setPausedExercises([]);
     setSwapModalExercise(null);
     setSwapTargetFilter('');
     setMessages([
@@ -293,7 +267,8 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
     targetStep,
     currentProfile,
     convoMessages,
-    activePaused = pausedExercises
+    activePaused = pausedExercises,
+    activeCurrentWorkout = pendingWorkout
   ) => {
     setLoading(true);
     try {
@@ -315,7 +290,7 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
           profile: currentProfile,
           messages: convoMessages.slice(-10),
           catalogSample: compactSample,
-          currentWorkout: pendingWorkout,
+          currentWorkout: activeCurrentWorkout,
           pausedExercises: activePaused
         })
       });
@@ -323,11 +298,12 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || 'Erro ao conectar com a IA');
 
-      const rawReply = data.reply || '';
-      const rawWorkout = data.workout || extractWorkoutJson(rawReply);
-      const hydrated = rawWorkout ? hydrateWorkout(rawWorkout, fullCatalog, activePaused) : null;
+      const replyText = data.reply || 'Pronto, dá uma olhada como ficou!';
+      const hydrated = data.workout
+        ? hydrateWorkoutStrict(data.workout, fullCatalog)
+        : null;
 
-      if (hydrated) {
+      if (hydrated && hydrated.exercises.length > 0) {
         setPendingWorkout(hydrated);
       }
 
@@ -335,10 +311,12 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
         ...prev,
         {
           role: 'model',
-          text: cleanText(rawReply) || 'Dá uma olhada nesses aparelhos. Sua academia tem todos?',
-          workoutPreview: hydrated
+          text: replyText,
+          workoutPreview: hydrated && hydrated.exercises.length > 0 ? hydrated : null
         }
       ]);
+
+      speakText(replyText);
     } catch (err) {
       setMessages((prev) => [
         ...prev,
@@ -353,21 +331,19 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
     if (loading || !step.startsWith('workout_')) return;
 
     const exId = String(exercise.catalogId || exercise.id);
-    const alreadyPaused = pausedExercises.some((p) => String(p.id) === exId);
-    const nextPaused = alreadyPaused
+    const nextPaused = pausedExercises.some((p) => String(p.id) === exId)
       ? pausedExercises
       : [...pausedExercises, { id: exId, name: exercise.name }];
-
     setPausedExercises(nextPaused);
 
     const userMsg = {
       role: 'user',
-      text: `Quero trocar o exercício "${exercise.name}" por outro diferente do catálogo.`
+      text: `Troque o exercício "${exercise.name}" por outro diferente do mesmo grupo muscular, mantendo todos os outros.`
     };
     const nextMsgs = [...messages, userMsg];
     setMessages(nextMsgs);
 
-    await askAiForWorkout(step, profile, nextMsgs, nextPaused);
+    await askAiForWorkout(step, profile, nextMsgs, nextPaused, pendingWorkout);
   };
 
   const handleManualSwapSelect = (newEx) => {
@@ -514,10 +490,16 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
     setStep('workout_A');
     setPendingWorkout(null);
 
-    await askAiForWorkout('workout_A', nextProfile, [
-      ...nextMsgs,
-      { role: 'user', text: 'Pode me sugerir o Treino A (Peito, Ombro e Tríceps) com no mínimo 6 aparelhos diferentes do catálogo?' }
-    ]);
+    await askAiForWorkout(
+      'workout_A',
+      nextProfile,
+      [
+        ...nextMsgs,
+        { role: 'user', text: 'Monte o Treino A (Peito, Ombro e Tríceps) com 6 exercícios diferentes do catálogo.' }
+      ],
+      pausedExercises,
+      null
+    );
   };
 
   const handleApproveCurrentWorkout = async () => {
@@ -531,20 +513,20 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
     setPendingWorkout(null);
 
     if (step === 'workout_A') {
-      const userMsg = { role: 'user', text: 'Aprovado o Treino A! Pode montar o Treino B com no mínimo 6 exercícios diferentes.' };
+      const userMsg = { role: 'user', text: 'Aprovado o Treino A! Agora monte o Treino B (Costas e Bíceps) com 6 exercícios diferentes.' };
       const nextMsgs = [...messages, userMsg];
       setMessages(nextMsgs);
       setStep('workout_B');
-      await askAiForWorkout('workout_B', profile, nextMsgs);
+      await askAiForWorkout('workout_B', profile, nextMsgs, pausedExercises, null);
       return;
     }
 
     if (step === 'workout_B') {
-      const userMsg = { role: 'user', text: 'Aprovado o Treino B! Agora monta o Treino C com no mínimo 6 exercícios diferentes e cardio.' };
+      const userMsg = { role: 'user', text: 'Aprovado o Treino B! Agora monte o Treino C (Pernas, Core e Cardio) com 6 exercícios diferentes.' };
       const nextMsgs = [...messages, userMsg];
       setMessages(nextMsgs);
       setStep('workout_C');
-      await askAiForWorkout('workout_C', profile, nextMsgs);
+      await askAiForWorkout('workout_C', profile, nextMsgs, pausedExercises, null);
       return;
     }
 
@@ -569,33 +551,57 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
     const nextMsgs = [...messages, { role: 'user', text: trimmed }];
     setMessages(nextMsgs);
     setInputText('');
-    await askAiForWorkout(step, profile, nextMsgs);
+    await askAiForWorkout(step, profile, nextMsgs, pausedExercises, pendingWorkout);
   };
 
   const isWorkoutStep = step.startsWith('workout_');
 
-    return (
+  return (
     <div style={{ display: 'flex', justifyContent: 'center', height: '100dvh', overflow: 'hidden', backgroundColor: '#000000' }}>
       <div style={{ width: '100%', maxWidth: '420px', backgroundColor: '#0b1118', height: '100dvh', display: 'flex', flexDirection: 'column', borderLeft: '1px solid #141d26', borderRight: '1px solid #141d26' }}>
         {/* Header */}
-        <div style={{ padding: '12px 14px', borderBottom: '1px solid #141d26', display: 'flex', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#0f1721' }}>
+        <div style={{ padding: '12px 14px', borderBottom: '1px solid #141d26', display: 'flex', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#0f1721', flexShrink: 0 }}>
           <div>
             <h2 style={{ fontSize: '15px', fontWeight: '900', color: '#ffffff', margin: 0, display: 'flex', alignItems: 'center', gap: '6px' }}>
               <Sparkles style={{ width: '15px', height: '15px', color: '#22c55e' }} />
-              Coach FitFLOW (IA)
+              Coach FitFLOW
             </h2>
             <span style={{ fontSize: '10px', color: '#9ca3af' }}>
               {step === 'workout_A'
-                ? 'Passo 1/3 • Montando Treino A'
+                ? 'Passo 1/3 • Treino A'
                 : step === 'workout_B'
-                ? 'Passo 2/3 • Montando Treino B'
+                ? 'Passo 2/3 • Treino B'
                 : step === 'workout_C'
-                ? 'Passo 3/3 • Montando Treino C + Cardio'
+                ? 'Passo 3/3 • Treino C + Cardio'
                 : 'Configurando seu perfil'}
             </span>
           </div>
 
           <div style={{ display: 'flex', gap: '6px' }}>
+            <button
+              type="button"
+              onClick={() => {
+                if (voiceEnabled && typeof window !== 'undefined' && window.speechSynthesis) {
+                  window.speechSynthesis.cancel();
+                }
+                setVoiceEnabled((v) => !v);
+              }}
+              title={voiceEnabled ? 'Desativar voz do Coach' : 'Ativar voz do Coach'}
+              style={{
+                background: '#141d26',
+                border: '1px solid #222f3e',
+                color: voiceEnabled ? '#22c55e' : '#9ca3af',
+                borderRadius: '10px',
+                width: '30px',
+                height: '30px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer'
+              }}
+            >
+              {voiceEnabled ? <Volume2 style={{ width: '14px', height: '14px' }} /> : <VolumeX style={{ width: '14px', height: '14px' }} />}
+            </button>
             <button
               type="button"
               onClick={() => onChooseManual(profile)}
@@ -636,7 +642,6 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
                   {m.text}
                 </div>
 
-                {/* Cards com GIF do aparelho + botão Trocar */}
                 {m.workoutPreview && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                     {m.workoutPreview.cardio && (
@@ -683,7 +688,6 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
                               setSwapTargetFilter(ex.target || '');
                               setSwapModalExercise(ex);
                             }}
-                            title="Trocar este exercício"
                             style={{
                               backgroundColor: '#0b1118',
                               border: '1px solid #222f3e',
@@ -713,7 +717,7 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
 
           {loading && (
             <div style={{ alignSelf: 'flex-start', backgroundColor: '#141d26', border: '1px solid #222f3e', borderRadius: '14px', padding: '10px 12px', fontSize: '12px', color: '#22c55e' }}>
-              Coach está separando os aparelhos...
+              Coach está montando seu ajuste...
             </div>
           )}
 
@@ -797,7 +801,7 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
 
         {/* Botão de Aprovar Treino A / B / C */}
         {isWorkoutStep && pendingWorkout && (
-          <div style={{ padding: '10px 14px', backgroundColor: 'rgba(34, 197, 94, 0.1)', borderTop: '1px solid rgba(34, 197, 94, 0.35)' }}>
+          <div style={{ padding: '10px 14px', backgroundColor: 'rgba(34, 197, 94, 0.1)', borderTop: '1px solid rgba(34, 197, 94, 0.35)', flexShrink: 0 }}>
             <button
               type="button"
               disabled={loading || saving}
@@ -818,20 +822,39 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
           </div>
         )}
 
-        {/* Campo de texto */}
+        {/* Campo de texto + Microfone */}
         {isWorkoutStep && (
-          <form onSubmit={handleSendText} style={{ padding: '10px 14px', borderTop: '1px solid #141d26', display: 'flex', gap: '8px', backgroundColor: '#0f1721' }}>
+          <form onSubmit={handleSendText} style={{ padding: '10px 14px', borderTop: '1px solid #141d26', display: 'flex', gap: '8px', backgroundColor: '#0f1721', flexShrink: 0 }}>
+            <button
+              type="button"
+              onClick={toggleMicrophone}
+              title={isListening ? 'Parar gravação' : 'Falar por voz'}
+              style={{
+                backgroundColor: isListening ? '#ef4444' : '#141d26',
+                color: '#ffffff',
+                border: '1px solid #222f3e',
+                borderRadius: '12px',
+                width: '40px',
+                flexShrink: 0,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer'
+              }}
+            >
+              {isListening ? <MicOff style={{ width: '16px', height: '16px' }} /> : <Mic style={{ width: '16px', height: '16px' }} />}
+            </button>
             <input
               type="text"
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
-              placeholder="Ex: Não tenho esse aparelho, troca..."
+              placeholder={isListening ? 'Ouvindo...' : 'Fale ou digite aqui...'}
               style={{ flex: 1, backgroundColor: '#141d26', border: '1px solid #222f3e', borderRadius: '12px', padding: '10px 12px', color: '#ffffff', fontSize: '12px', outline: 'none' }}
             />
             <button
               type="submit"
               disabled={loading || !inputText.trim()}
-              style={{ backgroundColor: '#22c55e', color: '#000000', border: 'none', borderRadius: '12px', width: '40px', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
+              style={{ backgroundColor: '#22c55e', color: '#000000', border: 'none', borderRadius: '12px', width: '40px', flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
             >
               <Send style={{ width: '16px', height: '16px' }} />
             </button>
@@ -840,31 +863,8 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
 
         {/* Modal de troca manual / pedir para a IA */}
         {swapModalExercise && (
-          <div
-            style={{
-              position: 'fixed',
-              inset: 0,
-              backgroundColor: 'rgba(0,0,0,0.8)',
-              display: 'flex',
-              justifyContent: 'center',
-              alignItems: 'flex-end',
-              zIndex: 50
-            }}
-          >
-            <div
-              style={{
-                width: '100%',
-                maxWidth: '420px',
-                maxHeight: '82vh',
-                backgroundColor: '#0f1721',
-                borderTop: '1px solid #222f3e',
-                borderRadius: '18px 18px 0 0',
-                padding: '14px',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '10px'
-              }}
-            >
+          <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.8)', display: 'flex', justifyContent: 'center', alignItems: 'flex-end', zIndex: 50 }}>
+            <div style={{ width: '100%', maxWidth: '420px', maxHeight: '82vh', backgroundColor: '#0f1721', borderTop: '1px solid #222f3e', borderRadius: '18px 18px 0 0', padding: '14px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <div>
                   <div style={{ fontSize: '14px', fontWeight: '900', color: '#fff' }}>
@@ -890,21 +890,11 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
                   setSwapModalExercise(null);
                   handleSwapExercise(target);
                 }}
-                style={{
-                  backgroundColor: 'rgba(34,197,94,0.12)',
-                  border: '1px solid #22c55e',
-                  color: '#22c55e',
-                  fontWeight: '800',
-                  fontSize: '12px',
-                  padding: '10px',
-                  borderRadius: '10px',
-                  cursor: 'pointer'
-                }}
+                style={{ backgroundColor: 'rgba(34,197,94,0.12)', border: '1px solid #22c55e', color: '#22c55e', fontWeight: '800', fontSize: '12px', padding: '10px', borderRadius: '10px', cursor: 'pointer' }}
               >
                 Pedir para a IA escolher outro automaticamente
               </button>
 
-              {/* Abas de músculo dentro da categoria do treino atual */}
               <div style={{ display: 'flex', gap: '6px', overflowX: 'auto', paddingBottom: '2px' }}>
                 <button
                   type="button"
@@ -953,15 +943,7 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
                 value={swapSearch}
                 onChange={(e) => setSwapSearch(e.target.value)}
                 placeholder="Buscar aparelho..."
-                style={{
-                  backgroundColor: '#141d26',
-                  border: '1px solid #222f3e',
-                  borderRadius: '10px',
-                  padding: '8px 10px',
-                  color: '#fff',
-                  fontSize: '12px',
-                  outline: 'none'
-                }}
+                style={{ backgroundColor: '#141d26', border: '1px solid #222f3e', borderRadius: '10px', padding: '8px 10px', color: '#fff', fontSize: '12px', outline: 'none' }}
               />
 
               <div style={{ overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '8px' }}>
@@ -970,17 +952,7 @@ export default function OnboardingScreen({ user, onComplete, onChooseManual }) {
                     key={ex.id}
                     type="button"
                     onClick={() => handleManualSwapSelect(ex)}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '10px',
-                      backgroundColor: '#141d26',
-                      border: '1px solid #222f3e',
-                      borderRadius: '10px',
-                      padding: '8px',
-                      textAlign: 'left',
-                      cursor: 'pointer'
-                    }}
+                    style={{ display: 'flex', alignItems: 'center', gap: '10px', backgroundColor: '#141d26', border: '1px solid #222f3e', borderRadius: '10px', padding: '8px', textAlign: 'left', cursor: 'pointer' }}
                   >
                     <img
                       src={ex.gifUrl}
