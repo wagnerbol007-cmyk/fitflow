@@ -125,7 +125,8 @@ function hydrateWorkout(rawWorkout, catalog, pausedExercises = []) {
     });
   });
 
-  // Garante no mínimo 6 exercícios reais e diferentes (primeiro por target, depois por muscleGroup)
+  // Garante no mínimo 6 exercícios reais e diferentes, RESPEITANDO estritamente os targets do treino
+  // (nunca usa 'Braços' genérico para não entrar Rosca Scott/Bíceps no Treino A)
   if (exercises.length < 6 && catalog.length > 0) {
     const stepKey =
       rawWorkout.id === 'B'
@@ -134,13 +135,6 @@ function hydrateWorkout(rawWorkout, catalog, pausedExercises = []) {
         ? 'workout_C'
         : 'workout_A';
     const allowedTargets = TARGETS_BY_STEP[stepKey] || TARGETS_BY_STEP.workout_A;
-
-    const fallbackGroups =
-      stepKey === 'workout_B'
-        ? ['Costas', 'Braços']
-        : stepKey === 'workout_C'
-        ? ['Pernas', 'Core']
-        : ['Peito', 'Ombros', 'Braços'];
 
     for (const ex of catalog) {
       if (exercises.length >= 6) break;
@@ -166,6 +160,7 @@ function hydrateWorkout(rawWorkout, catalog, pausedExercises = []) {
         currentReps: '12'
       });
     }
+  }
 
     if (exercises.length < 6) {
       for (const ex of catalog) {

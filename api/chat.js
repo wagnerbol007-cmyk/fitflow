@@ -106,10 +106,9 @@ FORMATO DE SAÍDA (OBRIGATÓRIO JSON PURO):
         Authorization: 'Bearer ' + apiKey
       },
       body: JSON.stringify({
-               model: 'openai/gpt-oss-120b',
+        model: 'openai/gpt-oss-120b',
         messages: formattedMessages,
-        temperature: 0.4,
-        response_format: { type: 'json_object' }
+        temperature: 0.2
       })
     });
 
@@ -120,15 +119,33 @@ FORMATO DE SAÍDA (OBRIGATÓRIO JSON PURO):
       });
     }
 
-    const rawContent = data?.choices?.[0]?.message?.content || '{}';
-    const parsed = JSON.parse(rawContent);
+    const rawContent = (data?.choices?.[0]?.message?.content || '').trim();
+
+    // Remove possíveis blocos ```json ... ``` e pega apenas o trecho entre { e }
+    const cleaned = rawContent
+      .replace(/```json/gi, '')
+      .replace(/```/g, '')
+      .trim();
+
+    const firstBrace = cleaned.indexOf('{');
+    const lastBrace = cleaned.lastIndexOf('}');
+    const jsonString =
+      firstBrace !== -1 && lastBrace !== -1
+        ? cleaned.slice(firstBrace, lastBrace + 1)
+        : cleaned;
+
+    let parsed = null;
+    try {
+      parsed = JSON.parse(jsonString);
+    } catch (parseErr) {
+      console.warn('Falha ao parsear JSON do Groq, devolvendo texto:', parseErr);
+      return res.status(200).json({
+        reply: cleaned || 'Tenta reformular o pedido, por favor!',
+        workout: null
+      });
+    }
 
     return res.status(200).json({
       reply: parsed.reply || 'Dá uma olhada nos aparelhos abaixo!',
       workout: parsed.workout || null
     });
-  } catch (err) {
-    console.error('Erro em /api/chat (Groq):', err);
-    return res.status(500).json({ error: 'Erro interno no servidor de IA.' });
-  }
-}
