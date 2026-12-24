@@ -329,11 +329,15 @@ Regras:
 - TROCAR: mantenha os outros IDs iguais e na mesma ordem; troque só o pedido.
 - REORDENAR: mantenha os mesmos IDs, mude só a ordem em "exercises".
 - ADICIONAR/REMOVER: altere só o pedido.
-- SÓ DÚVIDA (sem pedir mudança): responda em "reply" e use "workout": null.`
+- SÓ DÚVIDA (sem pedir mudança): responda em "reply" e use "workout": null.
+- Ao sugerir substituto, prefira exercícios tradicionais/conhecidos (se o aluno tiver menos de 1 ano de treino, evite variações exóticas ou pegadas obscuras).`
         : `MODO CRIAR ${stepLabel}:
-- Escolha 6 a 7 exercícios distintos distribuindo bem os subgrupos presentes na lista.
-- Personalize segundo a entrevista (nível, dores, tempo, foco e preferência de equipamento).
-- Não pegue só os primeiros itens; analise a lista toda.
+- Escolha 6 a 7 exercícios distintos com boa distribuição muscular:
+  • Treino A: 3 Peito, 2 Ombro, 2 Tríceps (ou 2/2/2).
+  • Treino B: 3 a 4 Costas (misture puxada + remada), no MÁXIMO 2 Bíceps e, se couber, 1 Trapézio/Lombar.
+  • Treino C: distribua entre Quadríceps, Posterior, Glúteos, Panturrilha e Core.
+- NUNCA coloque dois exercícios quase iguais no mesmo treino (ex.: duas roscas Scott/Preacher).
+- NÍVEL DO ALUNO: se tiver menos de 1 ano de treino (ex.: 6 meses, iniciante ou voltando), PRIORIZE exercícios tradicionais e consagrados (supino reto/inclinado, crucifixo/voador, desenvolvimento, elevação lateral, tríceps corda/polia/testa; puxada frontal, remada baixa/máquina/curvada, rosca direta/alternada/martelo/scott; agachamento, leg press, extensora, flexora, elevação pélvica, panturrilha, abdominal/prancha). Evite variações avançadas/exóticas (tipo rosca de arrasto/drag curl ou reverse grip preacher curl) e traduções confusas com "linha" quando houver "remada".
 - Escreva "reason" curto (4 a 7 palavras) por exercício e explique a lógica em 2-3 frases no "reply".`;
 
     const systemInstruction = `Coach FitFLOW (personal brasileiro, claro e direto).
@@ -388,7 +392,7 @@ Regras:
 
     let raw = await callGroq(apiKey, formattedMessages, {
       temperature: 0.35,
-      maxTokens: 1800
+      maxTokens: 1400
     });
     let parsed = extractJsonObject(raw.content);
     let validation = parsed

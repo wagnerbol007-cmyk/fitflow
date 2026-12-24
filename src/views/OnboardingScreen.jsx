@@ -183,7 +183,6 @@ function shuffleArray(list) {
   return arr;
 }
 
-// Monta amostra inteligente, embaralhada e compacta para caber nos 8.000 TPM do Groq free tier
 function buildSmartSplitSample({
   catalog,
   step,
@@ -194,21 +193,33 @@ function buildSmartSplitSample({
   hintText = ''
 }) {
   const splitLetter = step === 'workout_B' ? 'B' : step === 'workout_C' ? 'C' : 'A';
-  const maxTotal = mode === 'edit_workout' ? 85 : 105;
+  const maxTotal = mode === 'edit_workout' ? 55 : 80;
   const pausedIds = new Set(pausedExercises.map((e) => String(e.id).trim()));
   const activeIds = new Set(
     (currentWorkout?.exercises || []).map((e) => String(e.catalogId || e.id).trim())
   );
 
-  const keywords = extractKeywords(hintText);
   const normHint = normalizeText(hintText);
+  const keywords = extractKeywords(hintText);
   const boostPolia = /polia|cabo|corda|pulley/.test(normHint);
   const boostLivre = /halter|barra|livre|corporal|anil/.test(normHint);
   const boostMaquina = /maquina|smith|articulad/.test(normHint);
 
+  // Detecta quem tem menos de 1 ano de treino ou pediu exercícios tradicionais
+  const preferClassics =
+    /\b([1-9]|1[01])\s*mes|meio ano|iniciante|comecand|voltand|pouco tempo|basico|tradicion|acostumad|simples/.test(
+      normHint
+    );
+
+  const CLASSIC_REGEX =
+    /supino reto|supino inclinado|supino declinado|supino maquina|crucifixo|voador|peck deck|crossover|flexao de braco|desenvolvimento|elevacao lateral|elevacao frontal|crucifixo inverso|triceps.*(polia|corda|barra|testa|frances|maquina)|mergulho|paralela|puxada.*(frontal|alta|aberta|fechada|triangulo|polia|maquina)|remada.*(baixa|curvada|maquina|unilateral|serrote|cavalinho|sentad)|barra fixa|encolhimento|rosca.*(direta|alternada|martelo|scott|concentrada|inclinada|barra|polia|w)|agachamento|leg press|extensora|flexora|stiff|elevacao pelvica|afundo|passada|bulgaro|panturrilha|adutora|abdutora|abdominal|prancha/;
+
+  const EXOTIC_REGEX =
+    /arrasto|drag curl|reverse grip|pegada invertida|revers[ao]\b|zotman|sissy|jefferson|atras da nuca|behind the neck|bom dia|good morning|\blinha\b/;
+
   const activeItems = [];
   const keywordMatches = [];
-  const bySubPref = new Map();
+  const bySubClassic = new Map();
   const bySubOther = new Map();
 
   for (const ex of catalog) {
@@ -232,60 +243,63 @@ function buildSmartSplitSample({
 
     const exSearchable = normalizeText(`${ex.name} ${ex.equipmentLabel || ''}`);
     const hasKeywordHit = keywords.some((kw) => exSearchable.includes(kw));
-    if (hasKeywordHit) {
-      keywordMatches.push(compactItem);
+    const isClassic = CLASSIC_REGEX.test(exSearchable);
+    const isExotic = EXOTIC_REGEX.test(exSearchable);
+
+    if (hasKeywordHit && (!isExotic || normHint.includes('arrasto') || normHint.includes('reversa'))) {
+      keywordMatches.push({ ...compactItem, score: isClassic ? 2 : 1 });
     }
 
-    const isPreferred =
+    // Evita mandar variações exóticas quando o aluno quer o básico/tradicional (salvo se pediu)
+    if (preferClassics && isExotic && !hasKeywordHit) continue;
+
+    const isPreferredEquip =
       equipmentPref === 'misto' ||
       eqCat === equipmentPref ||
       (boostPolia && eqCat === 'polia') ||
       (boostLivre && eqCat === 'livre') ||
       (boostMaquina && eqCat === 'maquina');
 
-    const bucketMap = isPreferred ? bySubPref : bySubOther;
-    if (!bucketMap.has(cls.subTarget)) bucketMap.set(cls.subTarget, []);
-    bucketMap.get(cls.subTarget).push(compactItem);
+    // Dá prioridade aos clássicos (e depois à preferência de aparelho)
+    const targetMap = isClassic && isPreferredEquip ? bySubClassic : bySubOther;
+    if (!targetMap.has(cls.subTarget)) targetMap.set(cls.subTarget, []);
+    targetMap.get(cls.subTarget).push({
+      ...compactItem,
+      rank: (isClassic ? 2 : 0) + (isPreferredEquip ? 1 : 0)
+    });
   }
 
   const chosen = [...activeItems];
   const seen = new Set(activeItems.map((i) => i.id));
 
-  // Primeiro garante itens que batem com o que o aluno acabou de mencionar (ex.: "corda", "halter")
-  for (const item of shuffleArray(keywordMatches).slice(0, 20)) {
+  // 1) Garante até 20 itens que batam com o que o aluno acabou de pedir (ex.: "remada")
+  const sortedKw = shuffleArray(keywordMatches).sort((a, b) => b.score - a.score);
+  for (const item of sortedKw.slice(0, 20)) {
     if (chosen.length >= maxTotal) break;
     if (!seen.has(item.id)) {
       seen.add(item.id);
-      chosen.push(item);
+      chosen.push({ id: item.id, name: item.name, subTarget: item.subTarget, eq: item.eq });
     }
   }
 
-  // Depois preenche em round-robin entre os subgrupos (embaralhando 70% preferido + 30% alternativo)
-  const subKeys = Array.from(new Set([...bySubPref.keys(), ...bySubOther.keys()]));
-  const mixedBuckets = subKeys.map((k) => {
-    const pref = shuffleArray(bySubPref.get(k) || []);
-    const other = shuffleArray(bySubOther.get(k) || []);
-    if (equipmentPref === 'misto') return shuffleArray([...pref, ...other]);
-    const combined = [];
-    let pi = 0;
-    let oi = 0;
-    while (pi < pref.length || oi < other.length) {
-      for (let r = 0; r < 3 && pi < pref.length; r++) combined.push(pref[pi++]);
-      if (oi < other.length) combined.push(other[oi++]);
-    }
-    return combined;
+  // 2) Preenche em round-robin entre os subgrupos priorizando clássicos embaralhados
+  const subKeys = Array.from(new Set([...bySubClassic.keys(), ...bySubOther.keys()]));
+  const buckets = subKeys.map((k) => {
+    const classics = shuffleArray(bySubClassic.get(k) || []);
+    const others = shuffleArray(bySubOther.get(k) || []).sort((a, b) => b.rank - a.rank);
+    return [...classics, ...others];
   });
 
   let cursor = 0;
   let added = true;
   while (chosen.length < maxTotal && added) {
     added = false;
-    for (const bucket of mixedBuckets) {
+    for (const bucket of buckets) {
       if (cursor < bucket.length && chosen.length < maxTotal) {
         const item = bucket[cursor];
         if (!seen.has(item.id)) {
           seen.add(item.id);
-          chosen.push(item);
+          chosen.push({ id: item.id, name: item.name, subTarget: item.subTarget, eq: item.eq });
         }
         added = true;
       }
