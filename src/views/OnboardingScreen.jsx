@@ -25,36 +25,61 @@ function cleanText(text) {
 
 function buildCompactSample(catalog, step, equipmentPref, pausedExercises = []) {
   const pausedIds = new Set(pausedExercises.map((e) => String(e.id)));
-  const groupsByStep = {
-    workout_A: ['Peito', 'Ombros', 'Braços'],
-    workout_B: ['Costas', 'Braços'],
-    workout_C: ['Pernas', 'Core']
+
+  // Separação real por músculo alvo (target), impedindo bíceps no Treino A e tríceps no B
+  const targetsByStep = {
+    workout_A: ['Peitoral', 'Deltoides (Ombros)', 'Tríceps'],
+    workout_B: ['Dorsais', 'Costas Superior', 'Lombar', 'Trapézio', 'Bíceps', 'Antebraço'],
+    workout_C: [
+      'Quadríceps',
+      'Posterior de Coxa',
+      'Glúteos',
+      'Panturrilhas',
+      'Adutores (Parte Interna)',
+      'Abdutores (Glúteo Médio)',
+      'Abdômen'
+    ]
   };
-  const allowedGroups = groupsByStep[step] || ['Peito', 'Costas', 'Pernas'];
 
-  const filtered = catalog.filter(
-    (ex) => allowedGroups.includes(ex.muscleGroup) && !pausedIds.has(String(ex.id))
-  );
-  const sorted = [...filtered].sort((a, b) => {
-    if (equipmentPref === 'misto') return 0;
-    const aMatch = a.equipmentType === equipmentPref ? 0 : 1;
-    const bMatch = b.equipmentType === equipmentPref ? 0 : 1;
-    return aMatch - bMatch;
-  });
+  const allowedTargets = targetsByStep[step] || targetsByStep.workout_A;
 
+  const sortByPref = (list) =>
+    [...list].sort((a, b) => {
+      if (equipmentPref === 'misto') return 0;
+      const aMatch = a.equipmentType === equipmentPref ? 0 : 1;
+      const bMatch = b.equipmentType === equipmentPref ? 0 : 1;
+      return aMatch - bMatch;
+    });
+
+  // Garante cota separada para cada músculo (ex: sempre traz bastante Tríceps no Treino A)
   const result = [];
   const seen = new Set();
-  for (const ex of sorted) {
-    if (seen.has(ex.id)) continue;
-    seen.add(ex.id);
-    result.push({
-      id: ex.id,
-      name: ex.name,
-      muscleGroup: ex.muscleGroup,
-      equipmentLabel: ex.equipmentLabel
-    });
-    if (result.length >= 70) break;
-  }
+
+  allowedTargets.forEach((targetName) => {
+    const groupItems = catalog.filter(
+      (ex) =>
+        (ex.target || '').toLowerCase() === targetName.toLowerCase() &&
+        !pausedIds.has(String(ex.id))
+    );
+
+    const sorted = sortByPref(groupItems);
+    const limitPerTarget = targetName === 'Tríceps' || targetName === 'Bíceps' ? 25 : 18;
+
+    let added = 0;
+    for (const ex of sorted) {
+      if (added >= limitPerTarget) break;
+      if (seen.has(ex.id)) continue;
+      seen.add(ex.id);
+      result.push({
+        id: ex.id,
+        name: ex.name,
+        muscleGroup: ex.target || ex.muscleGroup,
+        equipmentLabel: ex.equipmentLabel
+      });
+      added++;
+    }
+  });
+
   return result;
 }
 
